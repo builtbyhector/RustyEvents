@@ -37,10 +37,9 @@ El 29 de diciembre de 2026 se compiló el commit `85b92a3` en release con `cargo
 
 ### Campaña elevada de cinco pruebas
 
-Cierra ambos visores. Abre PowerShell como administrador desde el menú Inicio y acepta la solicitud de Windows en persona. Ejecuta primero la sonda desde el repositorio:
+Cierra ambos visores. Abre PowerShell como administrador desde el menú Inicio y acepta la solicitud de Windows en persona. Ejecuta todos los comandos desde la raíz del repositorio, empezando por la sonda:
 
 ```powershell
-Set-Location C:\Proyectos\wintrace
 .\benches\desktop\measure.ps1 -Mode Probe -Campaign Elevated
 ```
 

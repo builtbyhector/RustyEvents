@@ -129,7 +129,15 @@ cargo test
 cargo build --release
 ```
 
-El ejecutable de distribución se genera en `target/release/wintrace.exe`. Las pruebas de integración leen eventos existentes del equipo. La prueba de detalles necesita que System contenga al menos un evento. Una prueba adicional comprueba el comportamiento elevado y se ejecuta desde un terminal de administrador con `cargo test --test windows_eventlog -- --ignored`.
+Para distribuir una versión, usa el script de empaquetado:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\package.ps1
+```
+
+Compila la versión de `Cargo.toml` y deja en `dist` la carpeta, el ZIP y su SHA-256. El ejecutable de `cargo build --release` contiene rutas del equipo de compilación, incluido el nombre de usuario. El script las sustituye y se detiene si queda alguna.
+
+Las pruebas de integración leen eventos existentes del equipo. La prueba de detalles necesita que System contenga al menos un evento. Una prueba adicional comprueba el comportamiento elevado y se ejecuta desde un terminal de administrador con `cargo test --test windows_eventlog -- --ignored`.
 
 Las pruebas del índice usan archivos temporales y los eliminan al terminar. Consulta la [arquitectura](docs/ARCHITECTURE.md), las [decisiones técnicas](docs/DECISIONS.md), el [plan de desarrollo](docs/ROADMAP.md) y la [metodología de benchmarks](docs/BENCHMARKS.md).
 

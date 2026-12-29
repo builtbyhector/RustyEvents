@@ -96,6 +96,10 @@ La decisión sobre qué canales se indexan depende de su descriptor y no del tok
 
 **Aceptada.** `SystemTimeToTzSpecificLocalTimeEx` aplica las reglas de horario de verano del año de cada evento, que Windows mantiene al día. Una tabla propia o una dependencia con su base de datos podrían contradecir al sistema. `FileTimeToLocalFileTime` se descartó porque aplica a cualquier fecha el desfase actual. La conversión de hora local a UTC se resuelve con esa misma función, porque la inversa de Windows elige en silencio una de las dos pasadas de una hora repetida. [SystemTimeToTzSpecificLocalTimeEx](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-systemtimetotzspecificlocaltimeex)
 
+## 022 · Ejecutable sin rutas de compilación
+
+**Aceptada.** rustc guarda en los mensajes de pánico la ruta de cada archivo fuente, que incluye el nombre de usuario. `scripts/package.ps1` las sustituye con `--remap-path-prefix` y busca las originales en el ejecutable antes de empaquetarlo. Las rutas dependen de cada equipo, así que no pueden estar en `.cargo/config.toml`. El script las pasa en un archivo de configuración adicional, porque la variable `RUSTFLAGS` anularía `crt-static`. [Remapeo de rutas](https://doc.rust-lang.org/rustc/remap-source-paths.html)
+
 ## Dependencias directas
 
 | Dependencia resuelta | Licencia declarada | Uso |

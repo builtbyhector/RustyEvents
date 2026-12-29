@@ -12,6 +12,7 @@
 - Pestañas General, Detalles y XML. Detalles presenta todos los campos del evento sin leer el XML.
 - Menú Análisis con estadísticas, agrupación, correlación temporal e índices.
 - Atajos de teclado para las acciones principales y menús contextuales en el árbol y la tabla.
+- El ejecutable distribuido no contiene rutas del equipo en el que se compiló.
 - Los índices creados con una versión anterior se reconstruyen una vez, al abrir la aplicación.
 
 ## 0.1.0-rc.1 · Sin publicar
