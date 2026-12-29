@@ -302,7 +302,7 @@ mod tests {
 
     #[test]
     fn an_unfinished_export_leaves_the_previous_file() {
-        let path = std::env::temp_dir().join(format!("wintrace-export-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("rustyevents-export-{}", std::process::id()));
         fs::write(&path, "previous").unwrap();
         let exporter = Exporter::create(&path, ExportFormat::Json).unwrap();
         let partial = exporter.partial.clone();

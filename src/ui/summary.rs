@@ -1,13 +1,13 @@
 //! Figures of every match of the query: total, severity, timeline and groups.
 
 use eframe::egui::{Align2, Button, FontId, Rect, RichText, ScrollArea, Sense, Ui, pos2, vec2};
-use wintrace::{
+use rustyevents::{
     analysis::{Analysis, Bar, GroupKey, Occurrences},
     domain::{EventFilter, EventTime},
 };
 
 use super::{
-    PageState, Scope, WinTrace,
+    PageState, RustyEvents, Scope,
     table::{ICON, LEVEL, level_icon},
     text, theme,
 };
@@ -37,7 +37,7 @@ pub(super) struct Summary {
     anchor: Option<usize>,
 }
 
-impl WinTrace {
+impl RustyEvents {
     /// Calculates the figures of the current query in the background.
     pub(super) fn analyse(&mut self) {
         self.analysis_job = None;

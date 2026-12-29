@@ -2193,6 +2193,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "rustyevents"
+version = "0.1.0-rc.2"
+dependencies = [
+ "eframe",
+ "rusqlite",
+ "tracing",
+ "tracing-subscriber",
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "scoped-tls"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3302,17 +3313,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
-]
-
-[[package]]
-name = "wintrace"
-version = "0.1.0-rc.2"
-dependencies = [
- "eframe",
- "rusqlite",
- "tracing",
- "tracing-subscriber",
- "windows 0.62.2",
 ]
 
 [[package]]

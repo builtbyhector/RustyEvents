@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use wintrace::{
+use rustyevents::{
     domain::{ErrorKind, TraceError},
     eventlog,
 };
@@ -169,7 +169,7 @@ texts! {
     indexes: "Índices de búsqueda", "Search indexes";
     index_scope: "La búsqueda en mensajes usa un índice por registro en tu perfil de Windows. Guarda las palabras de los mensajes y las propiedades de los eventos.", "Searching messages uses one index per log in your Windows profile. It stores the words of the messages and the properties of the events.";
     index_security: "Seguridad y otros registros con acceso restringido no se indexan para no rebajar su protección.", "Security and other restricted logs are not indexed, so that their protection is not weakened.";
-    index_elevated: "Los índices no están disponibles al ejecutar WinTrace como administrador. Ábrelo sin elevación para buscar en los mensajes.", "Indexes are not available while WinTrace runs as administrator. Open it without elevation to search messages.";
+    index_elevated: "Los índices no están disponibles al ejecutar RustyEvents como administrador. Ábrelo sin elevación para buscar en los mensajes.", "Indexes are not available while RustyEvents runs as administrator. Open it without elevation to search messages.";
     index_needed: "Los registros seleccionados todavía no tienen índice.", "The selected logs have no index yet.";
     index_restricted: "Los registros restantes no admiten índice.", "The remaining logs cannot be indexed.";
     state: "Estado", "State";

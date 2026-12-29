@@ -3,13 +3,13 @@
 use std::borrow::Cow;
 
 use eframe::egui::{self, Key, Modifiers, Rect, ScrollArea, Ui, vec2};
-use wintrace::{
+use rustyevents::{
     domain::{ErrorKind, EventSummary},
     service::TaskName,
 };
 
 use super::{
-    MAX_TASK_PROVIDERS, PageState, WinTrace,
+    MAX_TASK_PROVIDERS, PageState, RustyEvents,
     icons::{self, Icon},
     poll_once, text, theme,
 };
@@ -28,7 +28,7 @@ pub(super) fn level_icon(ui: &Ui, row: Rect, level: Option<u8>) {
     );
 }
 
-impl WinTrace {
+impl RustyEvents {
     pub(super) fn table(&mut self, ui: &mut Ui) {
         self.move_selection(ui.ctx());
         ui.spacing_mut().item_spacing.y = 0.0;

@@ -3,10 +3,10 @@
 use std::time::Instant;
 
 use eframe::egui::{self, Button, Frame, Key, RichText, TextEdit, Ui};
-use wintrace::domain::{ErrorKind, EventFilter, EventTime};
+use rustyevents::domain::{ErrorKind, EventFilter, EventTime};
 
 use super::{
-    PageState, Scope, WinTrace,
+    PageState, RustyEvents, Scope,
     clock::Clock,
     icons::{self, Icon},
     is_channel,
@@ -75,7 +75,7 @@ impl FilterInputs {
     }
 }
 
-impl WinTrace {
+impl RustyEvents {
     pub(super) fn title_bar(&mut self, ctx: &egui::Context) {
         // Below this width the buttons only show their icon.
         const LABELS: f32 = 1080.0;
@@ -522,7 +522,7 @@ fn submitted(ui: &Ui, field: &egui::Response) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wintrace::platform::TimeZone;
+    use rustyevents::platform::TimeZone;
 
     #[test]
     fn another_zone_writes_the_same_filter() {

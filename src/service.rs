@@ -195,15 +195,15 @@ impl EventService {
     ) -> Result<Self, TraceError> {
         let wake: Wake = Arc::new(wake);
         Ok(Self {
-            catalog: Worker::new("wintrace-channels", wake.clone())?,
-            pages: Worker::new("wintrace-pages", wake.clone())?,
-            details: Worker::new("wintrace-details", wake.clone())?,
-            analyses: Worker::new("wintrace-analysis", wake.clone())?,
-            live: Worker::new("wintrace-live", wake.clone())?,
-            files: Worker::new("wintrace-files", wake.clone())?,
-            exports: Worker::new("wintrace-export", wake.clone())?,
-            titles: Worker::new("wintrace-titles", wake.clone())?,
-            tasks: Worker::new("wintrace-tasks", wake.clone())?,
+            catalog: Worker::new("rustyevents-channels", wake.clone())?,
+            pages: Worker::new("rustyevents-pages", wake.clone())?,
+            details: Worker::new("rustyevents-details", wake.clone())?,
+            analyses: Worker::new("rustyevents-analysis", wake.clone())?,
+            live: Worker::new("rustyevents-live", wake.clone())?,
+            files: Worker::new("rustyevents-files", wake.clone())?,
+            exports: Worker::new("rustyevents-export", wake.clone())?,
+            titles: Worker::new("rustyevents-titles", wake.clone())?,
+            tasks: Worker::new("rustyevents-tasks", wake.clone())?,
             indexer: Indexer::new(config, wake)?,
         })
     }

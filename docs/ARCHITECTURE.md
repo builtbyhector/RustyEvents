@@ -1,4 +1,4 @@
-# Arquitectura de WinTrace
+# Arquitectura de RustyEvents
 
 ```text
 ui ──→ service ──→ eventlog ──→ eventlog/native ──→ Wevtapi.dll
@@ -52,7 +52,7 @@ Con un solo canal los lotes se publican según se leen. Con varios, hasta ocho h
 
 Las lecturas se sitúan con `EvtSeek` y un marcador, de modo que Windows no reevalúa los registros anteriores. Si el registro ya no existe, la consulta se repite con una cota XPath por ID.
 
-El identificador de registro se interpreta en el contexto de su canal. Una página es una lectura de un registro activo. El sistema puede rotarlo, borrar eventos o sustituir registros externos a WinTrace durante la navegación. Los detalles se recuperan mediante una consulta exacta por ID y se contrastan con los metadatos originales. El origen puede rechazar consultas en reversa para canales directos de tipo Analytic o Debug. La compatibilidad con esos canales se documenta como trabajo posterior.
+El identificador de registro se interpreta en el contexto de su canal. Una página es una lectura de un registro activo. El sistema puede rotarlo, borrar eventos o sustituir registros externos a RustyEvents durante la navegación. Los detalles se recuperan mediante una consulta exacta por ID y se contrastan con los metadatos originales. El origen puede rechazar consultas en reversa para canales directos de tipo Analytic o Debug. La compatibilidad con esos canales se documenta como trabajo posterior.
 
 Cada trabajador mantiene una ranura para la última solicitud pendiente. Cada solicitud tiene un canal privado con capacidad para dos mensajes. El productor entrega hasta 64 resúmenes por lote. Al descartar la solicitud en la GUI se cancela el trabajo, se descarta la cola y se despiertan los productores bloqueados en el envío. El lector comprueba la cancelación entre llamadas y entre eventos. `EvtNext` usa intervalos de 250 ms y un presupuesto de reintentos de 10 s por lote si Windows devuelve un timeout sin handles. Las llamadas nativas en ejecución, incluida la resolución de un mensaje, pueden tardar en devolver el control. El cierre de la ventana no espera al trabajador en el hilo de renderizado.
 

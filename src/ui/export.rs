@@ -1,14 +1,14 @@
 //! Menu to write events to a file, and its progress.
 
 use eframe::egui::{self, Button, RichText, Ui};
-use wintrace::{
+use rustyevents::{
     domain::{EventSummary, TraceError},
     export::ExportFormat,
     platform::Dialog,
     service::{ExportSource, ExportUpdate, Request},
 };
 
-use super::{WinTrace, poll_once, shortcuts, text, theme};
+use super::{RustyEvents, poll_once, shortcuts, text, theme};
 
 /// The current export, or the outcome of the last one.
 #[derive(Default)]
@@ -25,7 +25,7 @@ impl Export {
     }
 }
 
-impl WinTrace {
+impl RustyEvents {
     /// Events marked in the table, or the one whose details are visible.
     fn chosen_events(&self) -> Vec<EventSummary> {
         if self.marked.is_empty() {

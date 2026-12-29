@@ -2,6 +2,8 @@
 
 ## 0.1.0-rc.2 · Sin publicar
 
+- El proyecto pasa a llamarse RustyEvents. Las preferencias y los índices de WinTrace se conservan. El ejecutable es ahora `rustyevents.exe`.
+- El paquete incluye las licencias del software de terceros.
 - Interfaz rediseñada: barra de herramientas con iconos, árbol de registros, tabla y panel de detalle ajustable, con tema claro y oscuro.
 - Árbol con todos los registros del equipo en la jerarquía del Visor de eventos, incluidos los de otros fabricantes, los vacíos, los desactivados y los que no permiten el acceso, con su estado.
 - Registros analíticos y de depuración visibles a elección, búsqueda de registros por nombre o ruta y carpetas abiertas recordadas entre sesiones.
@@ -25,7 +27,7 @@
 - Un proceso elevado no lee ni escribe índices ni preferencias. Un canal que pasa a ser restringido pierde su índice aunque esté en pausa o no reciba eventos.
 - El ejecutable no necesita el paquete redistribuible de Visual C++.
 - Controles accesibles para lectores de pantalla, cabecera adaptada a ventanas estrechas y textos con puntos suspensivos en vez de cortados.
-- Primer visor nativo de WinTrace con enumeración de canales, consultas de solo lectura y estados de acceso restringido.
+- Primer visor nativo con enumeración de canales, consultas de solo lectura y estados de acceso restringido.
 - Lista virtualizada, paginación, carga progresiva, filtros por ID y nivel, y cancelación.
 - Mensajes de proveedores y XML solicitados bajo demanda.
 - Diagnósticos locales, pruebas contra los registros de Windows y benchmarks de lectura y FTS5.

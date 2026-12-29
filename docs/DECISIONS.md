@@ -1,5 +1,7 @@
 # Decisiones técnicas
 
+La decisión 004 está sustituida y se conserva como contexto. Las demás siguen en vigor.
+
 ## 001 · Lectura nativa con windows
 
 **Aceptada.** El adaptador enlaza `Wevtapi.dll` mediante `windows` y limita las funciones a enumeración, consulta y renderizado. El acceso sigue el token de Windows. El modelo conserva FILETIME e ID y las operaciones devuelven HRESULT cuando existen. [Funciones Windows Event Log](https://learn.microsoft.com/en-us/windows/win32/wes/windows-event-log-functions) · [Bindings de Event Log](https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/System/EventLog/index.html)
@@ -36,7 +38,7 @@ Los resultados se ordenan por registro descendente, como la lista. Ese orden coi
 
 ## 009 · Protección de los índices
 
-**Aceptada.** Un índice no debe tener más lectores que el canal del que procede. WinTrace solo indexa un canal si su descriptor de acceso concede lectura a los usuarios interactivos, autenticados o a todos, sin denegaciones ni entradas que no sepa interpretar. En ese caso, cualquier proceso del usuario ya puede leer los mismos eventos en Windows. La regla no depende de que WinTrace se ejecute como administrador ni de grupos que el usuario pueda abandonar.
+**Aceptada.** Un índice no debe tener más lectores que el canal del que procede. RustyEvents solo indexa un canal si su descriptor de acceso concede lectura a los usuarios interactivos, autenticados o a todos, sin denegaciones ni entradas que no sepa interpretar. En ese caso, cualquier proceso del usuario ya puede leer los mismos eventos en Windows. La regla no depende de que RustyEvents se ejecute como administrador ni de grupos que el usuario pueda abandonar.
 
 Security queda excluido por nombre, aunque una directiva haya ampliado su descriptor. Habilitarlo exige un almacenamiento con permisos equivalentes a los del registro, por ejemplo cifrado con una clave accesible solo desde un proceso elevado. Si existe un índice de un canal que no cumple la regla, la siguiente actualización lo elimina.
 
@@ -46,7 +48,7 @@ Un proceso con la misma cuenta puede leer y modificar los índices. Es la misma 
 
 ## 010 · Mezcla de canales en el visor
 
-**Aceptada.** Una consulta estructurada de Windows admite varios canales, pero no permite situarse por registro en cada uno ni avisa de los que fallan. WinTrace lee cada canal por separado y mezcla los resultados por fecha. Consulta solo los canales con eventos, que en el equipo de pruebas eran 141 de 1256. Leer sus cabezas tardó 91 ms con un hilo y 47 ms con entre cuatro y ocho, así que el límite es ocho.
+**Aceptada.** Una consulta estructurada de Windows admite varios canales, pero no permite situarse por registro en cada uno ni avisa de los que fallan. RustyEvents lee cada canal por separado y mezcla los resultados por fecha. Consulta solo los canales con eventos, que en el equipo de pruebas eran 141 de 1256. Leer sus cabezas tardó 91 ms con un hilo y 47 ms con entre cuatro y ocho, así que el límite es ocho.
 
 ## 011 · Suscripciones agrupadas
 
@@ -64,7 +66,7 @@ La [decisión 013](#013--recuentos-bajo-demanda) limita cuándo se ejecuta este 
 
 ## 014 · Procesos elevados
 
-**Aceptada.** Los índices y las preferencias están en el perfil del usuario, donde sus programas sin elevar pueden escribir. Un proceso elevado que cambiase permisos, abriese bases de datos o borrase archivos allí podría actuar sobre otro lugar mediante un enlace preparado por uno de ellos. Con un token elevado por UAC, `TokenElevationTypeFull`, WinTrace no accede a esos archivos. Si no puede determinar el tipo de token, aplica la misma regla. Una cuenta sin UAC tiene un único nivel y conserva los índices.
+**Aceptada.** Los índices y las preferencias están en el perfil del usuario, donde sus programas sin elevar pueden escribir. Un proceso elevado que cambiase permisos, abriese bases de datos o borrase archivos allí podría actuar sobre otro lugar mediante un enlace preparado por uno de ellos. Con un token elevado por UAC, `TokenElevationTypeFull`, RustyEvents no accede a esos archivos. Si no puede determinar el tipo de token, aplica la misma regla. Una cuenta sin UAC tiene un único nivel y conserva los índices.
 
 La decisión sobre qué canales se indexan depende de su descriptor y no del token, así que un canal que solo leen los administradores nunca se indexa. Una prueba comprueba en todos los canales del equipo que los admitidos se pueden leer sin elevación. [Tipos de elevación](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ne-winnt-token_elevation_type)
 
@@ -82,7 +84,7 @@ La decisión sobre qué canales se indexan depende de su descriptor y no del tok
 
 ## 018 · Jerarquía a partir del proveedor propietario
 
-**Aceptada.** El Visor de eventos no agrupa los canales por su nombre, sino por el proveedor que los declara, `EvtChannelConfigOwningPublisher`, y muestra su título. WinTrace aplica la misma regla. En el equipo de desarrollo se comparó con el árbol del visor de Windows: ambos contienen los mismos 519 registros de aplicaciones y servicios sin contar los analíticos y de depuración, y coinciden 378 carpetas de 383. Las demás son proveedores que comparten título, que el visor separa añadiendo el nombre, y un título cuya traducción rompe el patrón y crea la carpeta «Interfaz de usuario de Microsoft». En ese caso se usa el nombre del proveedor. [Propiedades de un canal](https://learn.microsoft.com/en-us/windows/win32/api/winevt/ne-winevt-evt_channel_config_property_id)
+**Aceptada.** El Visor de eventos no agrupa los canales por su nombre, sino por el proveedor que los declara, `EvtChannelConfigOwningPublisher`, y muestra su título. RustyEvents aplica la misma regla. En el equipo de desarrollo se comparó con el árbol del visor de Windows: ambos contienen los mismos 519 registros de aplicaciones y servicios sin contar los analíticos y de depuración, y coinciden 378 carpetas de 383. Las demás son proveedores que comparten título, que el visor separa añadiendo el nombre, y un título cuya traducción rompe el patrón y crea la carpeta «Interfaz de usuario de Microsoft». En ese caso se usa el nombre del proveedor. [Propiedades de un canal](https://learn.microsoft.com/en-us/windows/win32/api/winevt/ne-winevt-evt_channel_config_property_id)
 
 ## 019 · Temas, iconos y tipografía sin dependencias
 
@@ -99,6 +101,14 @@ La decisión sobre qué canales se indexan depende de su descriptor y no del tok
 ## 022 · Ejecutable sin rutas de compilación
 
 **Aceptada.** rustc guarda en los mensajes de pánico la ruta de cada archivo fuente, que incluye el nombre de usuario. `scripts/package.ps1` las sustituye con `--remap-path-prefix` y busca las originales en el ejecutable antes de empaquetarlo. Las rutas dependen de cada equipo, así que no pueden estar en `.cargo/config.toml`. El script las pasa en un archivo de configuración adicional, porque la variable `RUSTFLAGS` anularía `crt-static`. [Remapeo de rutas](https://doc.rust-lang.org/rustc/remap-source-paths.html)
+
+## 023 · Nombre anterior en los datos del usuario
+
+**Aceptada.** El proyecto se llamó WinTrace hasta la 0.1.0-rc.1. RustyEvents conserva ese nombre en `%LOCALAPPDATA%\WinTrace`, con las preferencias y los índices, y en las variables de entorno `WINTRACE_*`. Con otra carpeta, la aplicación empezaría sin preferencias y habría que indexar de nuevo cada registro. Moverla exigiría cambiar bases de datos que otra ventana puede tener abiertas. Ignorar una variable que ampliaba un límite recortaría el índice. El ejecutable, el paquete de Rust, el título y el ZIP usan el nombre nuevo, porque nada guardado depende de ellos. Un acceso directo a `wintrace.exe` hay que crearlo de nuevo.
+
+## 024 · Avisos de licencia
+
+**Aceptada.** El ejecutable enlaza paquetes con licencias que exigen acompañarlo de su aviso, y las fuentes integradas de egui tienen licencias propias, OFL y Ubuntu Font Licence. `scripts/notices.ps1` reúne los textos a partir de `Cargo.lock` en cada empaquetado y se detiene si un paquete no incluye el suyo. Los que faltan en crates.io proceden del repositorio de cada proyecto y están en `scripts/licenses`. Los avisos de la biblioteca estándar son los que distribuye Rust. SQLite es de dominio público. El icono se dibuja en `src/ui/icons.rs` y no procede de ningún recurso externo.
 
 ## Dependencias directas
 

@@ -15,15 +15,14 @@
 
 Las funciones de esta versión están cerradas. Falta validar y preparar la publicación.
 
-- Comparar el rendimiento con el Visor de eventos de Windows y FullEventLogView.
+- Probar la aplicación en Windows 10.
 - Ejecutar la prueba elevada y usar la aplicación como administrador.
-- Reunir los avisos de licencia de las dependencias que se distribuyen en el ejecutable.
-- Añadir icono e información de versión al ejecutable, y decidir si se firma.
-- Preparar un README en inglés.
+- Añadir icono e información de versión al archivo ejecutable, y decidir si se firma.
+- Repetir la comparación con el Visor de eventos de Windows con un cronómetro que incluya la acción completa.
 
 ## Después de la beta
 
-- Validar versiones de Windows 10 y 11, equipos con controladores gráficos distintos y cuentas con acceso restringido.
+- Validar más versiones de Windows, equipos con controladores gráficos distintos y cuentas con acceso restringido.
 - Reducir el coste de los filtros nativos de baja selectividad, que recorren el canal completo.
 - Extender la lectura de canales Analytic y Debug.
 - Probar la interfaz con un lector de pantalla y completar el uso con teclado, por ejemplo el menú contextual.

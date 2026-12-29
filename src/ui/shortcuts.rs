@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Event, Key, KeyboardShortcut, Modifiers};
 
-use super::{DetailTab, WinTrace, text};
+use super::{DetailTab, RustyEvents, text};
 
 const CTRL: Modifiers = Modifiers::COMMAND;
 const CTRL_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
@@ -59,7 +59,7 @@ pub(super) fn list(ctx: &egui::Context) -> Vec<(&'static str, String)> {
     list
 }
 
-impl WinTrace {
+impl RustyEvents {
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
         let pressed =
             |shortcut: KeyboardShortcut| ctx.input_mut(|input| input.consume_shortcut(&shortcut));

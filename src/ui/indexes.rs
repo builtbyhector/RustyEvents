@@ -7,9 +7,9 @@ use std::{
 };
 
 use eframe::egui::{self, Button, Color32, ScrollArea, Ui};
-use wintrace::indexer::{IndexState, IndexStatus};
+use rustyevents::indexer::{IndexState, IndexStatus};
 
-use super::{PageState, WinTrace, is_channel, text, theme};
+use super::{PageState, RustyEvents, is_channel, text, theme};
 
 /// Time between two reads of the state and size of the index files.
 const STATUS_INTERVAL: Duration = Duration::from_millis(500);
@@ -29,7 +29,7 @@ enum Action {
     Remove(String),
 }
 
-impl WinTrace {
+impl RustyEvents {
     /// Channels of the current selection that an index could cover but does not.
     pub(super) fn unindexed(&self) -> Vec<Arc<str>> {
         let missing = |name: &str| {

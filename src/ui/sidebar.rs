@@ -6,7 +6,7 @@ use eframe::egui::{
     self, Align2, EventFilter, FontId, Frame, Id, Key, Modifiers, Rect, Response, RichText,
     ScrollArea, Sense, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2, vec2,
 };
-use wintrace::{
+use rustyevents::{
     domain::{ChannelKind, ErrorKind},
     eventlog::PRIMARY_CHANNELS,
     indexer::IndexState,
@@ -15,7 +15,7 @@ use wintrace::{
 };
 
 use super::{
-    Scope, WinTrace,
+    RustyEvents, Scope,
     icons::{self, Icon},
     options::outlined,
     poll_once, text, theme,
@@ -144,7 +144,7 @@ enum Choice {
     Index(Arc<str>),
 }
 
-impl WinTrace {
+impl RustyEvents {
     /// Places every channel of the catalog in its folder.
     pub(super) fn build_tree(&mut self) {
         self.sidebar.tree = Tree::new(&self.catalog.channels, &self.sidebar.titles);

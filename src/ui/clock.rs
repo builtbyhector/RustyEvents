@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-use wintrace::{domain::EventTime, platform::TimeZone};
+use rustyevents::{domain::EventTime, platform::TimeZone};
 
 const TICKS_PER_SECOND: u64 = 10_000_000;
 const DAY: i64 = 86_400;

@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use wintrace::{
+use rustyevents::{
     access,
     domain::{Cancellation, ErrorKind, EventFilter, EventSummary, TraceError},
     eventlog::{self, PRIMARY_CHANNELS},
@@ -123,7 +123,7 @@ fn pages_do_not_overlap_and_can_be_repeated() {
 
 #[test]
 fn merges_channels_by_time_and_reports_the_ones_it_cannot_read() {
-    let missing = "WinTrace/Nonexistent-Channel";
+    let missing = "RustyEvents/Nonexistent-Channel";
     let first = PageRequest::first(["System", "Application", missing], EventFilter::default());
     let (mut rows, edges) = read(&first).unwrap();
     assert_eq!(edges.failures.len(), 1);
@@ -205,7 +205,7 @@ fn filtered_pages_match_a_local_evaluation_in_both_directions() {
 
 #[test]
 fn indexes_a_real_channel_searches_it_and_deletes_it() {
-    let directory = std::env::temp_dir().join(format!("wintrace-index-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("rustyevents-index-{}", std::process::id()));
     let config = IndexConfig {
         directory: directory.clone(),
         limits: IndexLimits {
@@ -321,7 +321,7 @@ fn indexes_a_real_channel_searches_it_and_deletes_it() {
 
 #[test]
 fn rejects_unknown_channels_and_stops_publishing_after_cancellation() {
-    let request = PageRequest::first(["WinTrace/Nonexistent-Channel"], EventFilter::default());
+    let request = PageRequest::first(["RustyEvents/Nonexistent-Channel"], EventFilter::default());
     let error = read(&request).unwrap_err();
     assert_eq!(error.kind, ErrorKind::ChannelNotFound);
     assert!(error.hresult.is_some());
@@ -341,7 +341,7 @@ fn rejects_unknown_channels_and_stops_publishing_after_cancellation() {
 #[test]
 fn receives_new_events_that_match_the_filter_until_it_is_dropped() {
     let config = IndexConfig {
-        directory: std::env::temp_dir().join("wintrace-live-unused"),
+        directory: std::env::temp_dir().join("rustyevents-live-unused"),
         limits: IndexLimits::default(),
         enabled: true,
     };
@@ -350,7 +350,7 @@ fn receives_new_events_that_match_the_filter_until_it_is_dropped() {
     let channels = [
         "System",
         "Windows PowerShell",
-        "WinTrace/Nonexistent-Channel",
+        "RustyEvents/Nonexistent-Channel",
     ];
     // Windows PowerShell logs its own start with this word in every language.
     let filter = EventFilter {
@@ -386,7 +386,7 @@ fn receives_new_events_that_match_the_filter_until_it_is_dropped() {
 
 fn unindexed_service() -> EventService {
     let config = IndexConfig {
-        directory: std::env::temp_dir().join("wintrace-unused"),
+        directory: std::env::temp_dir().join("rustyevents-unused"),
         limits: IndexLimits::default(),
         enabled: false,
     };
@@ -418,7 +418,7 @@ fn export(service: &EventService, path: &Path, source: ExportSource, format: Exp
 
 #[test]
 fn reads_searches_and_exports_an_evtx_file_like_its_channel() {
-    let directory = std::env::temp_dir().join(format!("wintrace-files-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("rustyevents-files-{}", std::process::id()));
     fs::create_dir_all(&directory).unwrap();
     let path = directory.join("copia ñ.evtx");
     let (newest, _) = read(&PageRequest::first(["System"], EventFilter::default())).unwrap();
@@ -552,7 +552,7 @@ fn an_elevated_process_reads_security_but_leaves_the_indexes_alone() {
     assert!(!eventlog::allows_index("Security").unwrap());
     assert!(!IndexConfig::from_env().enabled);
 
-    let directory = std::env::temp_dir().join(format!("wintrace-admin-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("rustyevents-admin-{}", std::process::id()));
     let config = IndexConfig {
         directory: directory.clone(),
         limits: IndexLimits::default(),

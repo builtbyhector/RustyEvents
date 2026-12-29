@@ -16,20 +16,20 @@ $private = [ordered]@{
     $env:USERPROFILE = 'home'
     $cargoHome       = 'cargo'
     $sysroot         = 'rust'
-    $root            = 'wintrace'
+    $root            = 'rustyevents'
 }
 
 # RUSTFLAGS anularía crt-static. Un archivo de configuración adicional se suma a .cargo/config.toml.
 $target = "$root\target\package"
 [void](New-Item -ItemType Directory -Force $target)
 $flags = @($private.Keys | ForEach-Object { "'--remap-path-prefix=$_=$($private[$_])'" })
-$flags += "'-Clink-arg=/PDBALTPATH:wintrace.pdb'"
+$flags += "'-Clink-arg=/PDBALTPATH:rustyevents.pdb'"
 $config = "[target.x86_64-pc-windows-msvc]`nrustflags = [$($flags -join ', ')]`n"
 [IO.File]::WriteAllText("$target\remap.toml", $config)
 
-cargo build --release --locked --bin wintrace --target-dir $target --config "$target\remap.toml"
+cargo build --release --locked --bin rustyevents --target-dir $target --config "$target\remap.toml"
 if ($LASTEXITCODE) { throw 'La compilación falló.' }
-$executable = "$target\release\wintrace.exe"
+$executable = "$target\release\rustyevents.exe"
 
 # Latin-1 conserva cada byte. Sin los ceros, también se encuentra el texto en UTF-16.
 $content = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($executable))
@@ -39,14 +39,17 @@ $leaks = @(@($private.Keys) + ':\Users\' | Where-Object {
 })
 if ($leaks) { throw "El ejecutable contiene rutas privadas: $($leaks -join ', ')" }
 
-$name = "wintrace-$($metadata.packages[0].version)-windows-x64"
+$name = "RustyEvents-$($metadata.packages[0].version)-windows-x64"
 $folder = "$root\dist\$name"
-$documents = 'ARCHITECTURE', 'BENCHMARKS', 'DECISIONS', 'ROADMAP' | ForEach-Object { "docs\$_.md" }
-[void](New-Item -ItemType Directory -Force "$folder\docs")
-Copy-Item README.md, CHANGELOG.md, LICENSE, $executable $folder
-Copy-Item $documents "$folder\docs"
+$files = @('README.md', 'README.es.md', 'CHANGELOG.md', 'LICENSE') +
+    @(Get-ChildItem docs\*.md, docs\*.csv, docs\images\* | ForEach-Object { $_.FullName.Substring($root.Length + 1) })
+[void](New-Item -ItemType Directory -Force "$folder\docs\images")
+foreach ($file in $files) { Copy-Item $file "$folder\$file" }
+Copy-Item $executable $folder
+& "$PSScriptRoot\notices.ps1" -Output "$folder\THIRD-PARTY-NOTICES.txt"
+Copy-Item "$sysroot\share\doc\rust\COPYRIGHT-library.html" "$folder\RUST-LIBRARY-NOTICES.html"
 $count = @(Get-ChildItem $folder -Recurse -File -Force).Count
-if ($count -ne 8) { throw "$folder contiene archivos ajenos al paquete. Revísalos antes de continuar." }
+if ($count -ne $files.Count + 3) { throw "$folder contiene archivos ajenos al paquete. Revísalos antes de continuar." }
 
 $zip = "$name.zip"
 # El tar de Windows escribe ZIP con barras normales, a diferencia de Compress-Archive en 5.1.

@@ -1,7 +1,6 @@
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use std::{hint::black_box, time::Instant};
-    use wintrace::{
+    use rustyevents::{
         domain::{Cancellation, EventFilter},
         eventlog,
         indexer::IndexConfig,
@@ -9,6 +8,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         service::EventService,
         storage::IndexLimits,
     };
+    use std::{hint::black_box, time::Instant};
 
     let channel = std::env::var("WINTRACE_BENCH_CHANNEL").unwrap_or_else(|_| "System".into());
     let phase = std::env::var("WINTRACE_BENCH_PHASE").unwrap_or_else(|_| "metadata".into());
@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             rows.extend(batch);
             Ok(())
         })?;
-        Ok::<_, wintrace::domain::TraceError>(rows)
+        Ok::<_, rustyevents::domain::TraceError>(rows)
     };
 
     match phase.as_str() {
@@ -67,7 +67,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "analysis" => {
             let (wake, woken) = std::sync::mpsc::channel();
             let config = IndexConfig {
-                directory: std::env::temp_dir().join("wintrace-bench-unused"),
+                directory: std::env::temp_dir().join("rustyevents-bench-unused"),
                 limits: IndexLimits::default(),
                 enabled: true,
             };
@@ -124,7 +124,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         started.elapsed().as_micros()
                     );
                 }
-                Ok::<_, wintrace::domain::TraceError>(())
+                Ok::<_, rustyevents::domain::TraceError>(())
             })??;
         }
         _ => {

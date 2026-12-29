@@ -17,7 +17,7 @@ fn main() -> eframe::Result {
         })
         .without_time()
         .init();
-    let config = wintrace::indexer::IndexConfig::from_env();
+    let config = rustyevents::indexer::IndexConfig::from_env();
     let preferences = ui::Preferences::load(&ui::Preferences::path(&config));
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
@@ -28,10 +28,10 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "WinTrace",
+        "RustyEvents",
         options,
         Box::new(|cc| {
-            Ok(Box::new(ui::WinTrace::new(
+            Ok(Box::new(ui::RustyEvents::new(
                 cc,
                 started,
                 config,
@@ -43,6 +43,6 @@ fn main() -> eframe::Result {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("WinTrace necesita Windows 10 u 11 de 64 bits.");
+    eprintln!("RustyEvents necesita Windows 10 u 11 de 64 bits.");
     std::process::exit(1);
 }

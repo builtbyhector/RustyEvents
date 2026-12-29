@@ -1,9 +1,9 @@
 //! Properties, message, data and XML of the selected event.
 
 use eframe::egui::{self, Label, RichText, ScrollArea, Ui};
-use wintrace::domain::EventSummary;
+use rustyevents::domain::EventSummary;
 
-use super::{NEARBY_MINUTES, WinTrace, is_channel, text, theme};
+use super::{NEARBY_MINUTES, RustyEvents, is_channel, text, theme};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum DetailTab {
@@ -20,7 +20,7 @@ pub(super) struct Field {
     value: String,
 }
 
-impl WinTrace {
+impl RustyEvents {
     /// Labels and values of the General tab.
     fn properties(&self, event: &EventSummary) -> Vec<(&'static str, String)> {
         let time = event.time.map_or_else(

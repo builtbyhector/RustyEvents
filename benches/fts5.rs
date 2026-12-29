@@ -2,12 +2,12 @@
 
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use std::{fs, hint::black_box, time::Instant};
-    use wintrace::{
+    use rustyevents::{
         domain::{Cancellation, EventFilter, EventSummary, EventTime, IndexDocument},
         paging::PAGE_SIZE,
         storage::{IndexLimits, SearchIndex},
     };
+    use std::{fs, hint::black_box, time::Instant};
 
     const SAMPLES: usize = 11;
     let count = std::env::var("WINTRACE_BENCH_DOCUMENTS")
@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if count == 0 {
         return Err("WINTRACE_BENCH_DOCUMENTS must be positive".into());
     }
-    let directory = std::env::temp_dir().join(format!("wintrace-bench-{}", std::process::id()));
+    let directory = std::env::temp_dir().join(format!("rustyevents-bench-{}", std::process::id()));
     fs::create_dir(&directory)?;
     let path = directory.join("synthetic.db");
     let limits = IndexLimits {
@@ -173,5 +173,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("The WinTrace index requires Windows.");
+    eprintln!("The RustyEvents index requires Windows.");
 }

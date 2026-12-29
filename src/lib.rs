@@ -1,4 +1,4 @@
-//! WinTrace's read-only event model and Windows Event Log adapter.
+//! RustyEvents's read-only event model and Windows Event Log adapter.
 
 #![deny(unsafe_code)]
 #![warn(missing_docs)]

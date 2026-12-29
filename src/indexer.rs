@@ -56,6 +56,7 @@ impl IndexConfig {
         let default = IndexLimits::default();
         let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
         Self {
+            // Name of the application until 0.1.0-rc.1. Another one would lose preferences and indexes.
             directory: base.join("WinTrace").join("index"),
             limits: IndexLimits {
                 max_events: number("WINTRACE_INDEX_MAX_EVENTS").unwrap_or(default.max_events),
@@ -225,7 +226,7 @@ impl Indexer {
         });
         let worker = shared.clone();
         thread::Builder::new()
-            .name("wintrace-index".into())
+            .name("rustyevents-index".into())
             .spawn(move || worker.run())
             .map_err(|_| TraceError {
                 kind: ErrorKind::Worker,

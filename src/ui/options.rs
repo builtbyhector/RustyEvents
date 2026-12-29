@@ -9,10 +9,10 @@ use std::{
 };
 
 use eframe::egui::{self, Stroke, ThemePreference, Ui};
-use wintrace::{access, eventlog, indexer::IndexConfig, platform};
+use rustyevents::{access, eventlog, indexer::IndexConfig, platform};
 
 use super::{
-    Scope, WinTrace, shortcuts,
+    RustyEvents, Scope, shortcuts,
     sidebar::Section,
     text::{self, Language},
     theme,
@@ -247,7 +247,7 @@ pub(super) fn outlined<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-impl WinTrace {
+impl RustyEvents {
     pub(super) fn options_menu(&mut self, ui: &mut Ui) {
         ui.set_min_width(230.0);
         ui.colored_label(theme::muted(), text::theme());
@@ -314,7 +314,7 @@ impl WinTrace {
         }
         ui.colored_label(
             theme::muted(),
-            concat!("WinTrace ", env!("CARGO_PKG_VERSION")),
+            concat!("RustyEvents ", env!("CARGO_PKG_VERSION")),
         );
     }
 

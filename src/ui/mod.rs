@@ -25,7 +25,7 @@ use std::{
 };
 
 use eframe::egui::{self, Frame, Modifiers};
-use wintrace::{
+use rustyevents::{
     analysis::Analysis,
     domain::{ErrorKind, EventDetail, EventFilter, EventSummary, EventTime, TraceError},
     eventlog::{self, PRIMARY_CHANNELS},
@@ -78,7 +78,7 @@ struct View {
     selected: Option<EventSummary>,
 }
 
-pub(super) struct WinTrace {
+pub(super) struct RustyEvents {
     /// Process start, until the first events are painted.
     started: Option<Instant>,
     service: EventService,
@@ -146,7 +146,7 @@ pub(super) struct WinTrace {
     tasks_job: Option<Request<Vec<TaskName>>>,
 }
 
-impl WinTrace {
+impl RustyEvents {
     pub(super) fn new(
         cc: &eframe::CreationContext<'_>,
         started: Instant,
@@ -340,7 +340,7 @@ impl WinTrace {
         self.page_job = Some(self.service.page(request));
     }
 
-    fn coverage(&self) -> wintrace::indexer::IndexCoverage {
+    fn coverage(&self) -> rustyevents::indexer::IndexCoverage {
         self.service
             .index_coverage(self.searched_channels().map(|channel| &**channel))
     }
@@ -640,7 +640,7 @@ impl WinTrace {
     }
 }
 
-impl eframe::App for WinTrace {
+impl eframe::App for RustyEvents {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if let Some(seconds) = frame.info().cpu_usage
             && seconds > SLOW_FRAME_SECONDS

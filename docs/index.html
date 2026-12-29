@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<!--
+  Before publishing:
+  1. Replace each <span class="pending"> with a link to the repository or the release.
+  2. Remove the notice about the missing release from #download and "coming soon" from the button.
+  3. Add og:url and og:image with the final address.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RustyEvents, a local viewer for Windows event logs</title>
+<meta name="description" content="Browse every Windows event log, search several at once, open EVTX files and see what happened around an event. Free, open source and local.">
+<meta property="og:title" content="RustyEvents">
+<meta property="og:description" content="A local viewer for Windows event logs.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#0f4650">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23133038'/%3E%3Cpath d='M10 36h11l7-21 9 35 6-14h11' fill='none' stroke='%2376e4c6' stroke-width='6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<style>
+:root {
+  --deep: #0f4650;
+  --ink: #12323a;
+  --soft: #4b676d;
+  --page: #f1f6f7;
+  --mist: #d5e5e8;
+  --amber: #ffc46b;
+  --coral: #ff9a92;
+  --edge: max(1.25rem, calc((100vw - 70rem) / 2));
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+  font: 1.0625rem/1.6 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+h1, h2, h3, .brand {
+  font-family: Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", sans-serif;
+  font-weight: 600;
+  line-height: 1.1;
+  margin: 0;
+  text-wrap: balance;
+}
+h2 { font-size: clamp(1.75rem, 4vw, 2.5rem); }
+h3 { font-size: 1.25rem; line-height: 1.3; }
+p, ul { margin: 0; }
+a { color: inherit; text-underline-offset: .2em; }
+:focus-visible { outline: 3px solid var(--amber); outline-offset: 3px; }
+img { display: block; width: 100%; height: auto; }
+code { font-family: Consolas, monospace; font-size: .95em; overflow-wrap: anywhere; }
+
+.hero { background: var(--deep); color: #fff; padding: 1.5rem var(--edge) 0; }
+.top { display: flex; flex-wrap: wrap; gap: .75rem 1.75rem; align-items: center; }
+.brand { display: flex; gap: .6rem; align-items: center; font-size: 1.375rem; margin-right: auto; }
+.brand svg { width: 2rem; height: 2rem; }
+.intro { padding: clamp(3rem, 8vw, 6rem) 0 clamp(2rem, 5vw, 3.5rem); max-width: 46rem; }
+.intro h1 { font-size: clamp(2.5rem, 7.5vw, 4.75rem); letter-spacing: -.015em; }
+.intro p { font-size: 1.25rem; line-height: 1.5; margin: 1.5rem 0 2rem; max-width: 38rem; color: var(--mist); }
+.action {
+  display: inline-block; background: var(--amber); color: var(--ink); font-weight: 600;
+  padding: .75rem 1.25rem; border-radius: 4px; text-decoration: none;
+}
+.action:hover { background: #ffd592; }
+.timeline { margin: 0; }
+.timeline svg { display: block; width: 100%; height: clamp(4.5rem, 12vw, 8.5rem); }
+.timeline .i { fill: #4d8a94; }
+.timeline .w { fill: var(--amber); }
+.timeline .e { fill: var(--coral); }
+.timeline figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 2rem; font-size: .9375rem; color: var(--mist); padding: .6rem 0 1.5rem; }
+.shot { margin: 0 var(--edge); position: relative; }
+.shot::before { content: ""; position: absolute; inset: 0 -100vw 50%; background: var(--deep); z-index: -1; }
+.clip { overflow-x: clip; }
+.shot img { border: 1px solid #2c5c66; border-radius: 6px; }
+
+section { padding: clamp(3.5rem, 8vw, 6rem) var(--edge) 0; }
+.tasks { display: grid; gap: 2.5rem; margin-top: 2.5rem; }
+.task ul { list-style: none; padding: 0; display: grid; gap: .75rem; margin-top: .75rem; }
+.demo { display: grid; gap: 1.5rem 3rem; align-items: center; }
+.demo p { margin-top: 1rem; max-width: 34rem; }
+.demo img { border-radius: 6px; }
+.privacy { margin-top: clamp(3.5rem, 8vw, 6rem); padding-bottom: clamp(3.5rem, 8vw, 6rem); background: var(--mist); }
+.privacy div { display: grid; gap: 1.25rem 3rem; margin-top: 1.5rem; }
+.facts ul { padding-left: 1.2rem; display: grid; gap: .5rem; margin-top: .75rem; }
+.facts { display: grid; gap: 2.5rem 3rem; }
+.pending { border-bottom: 2px dotted currentColor; }
+.notice { border-left: 6px solid var(--amber); padding: .25rem 0 .25rem 1.25rem; margin: 1.5rem 0; max-width: 44rem; }
+footer { margin-top: clamp(3.5rem, 8vw, 6rem); background: var(--ink); color: var(--mist); padding: 2.5rem var(--edge); display: grid; gap: .75rem; }
+
+@media (min-width: 48rem) {
+  .tasks { grid-template-columns: 1fr 1fr; gap: 3rem 4rem; }
+  .demo { grid-template-columns: 2fr 3fr; }
+  .privacy div, .facts { grid-template-columns: 1fr 1fr; }
+}
+</style>
+</head>
+<body>
+<div class="clip">
+<header class="hero">
+  <nav class="top" aria-label="Main">
+    <span class="brand">
+      <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#133038"/><path d="M10 36h11l7-21 9 35 6-14h11" fill="none" stroke="#76e4c6" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      RustyEvents
+    </span>
+    <a href="#features">Features</a>
+    <a href="#privacy">Privacy</a>
+    <a href="#download">Download</a>
+  </nav>
+  <div class="intro">
+    <h1>Find what happened around the error</h1>
+    <p>RustyEvents is a free, open source viewer for Windows event logs. Read every log on your PC in one place, search several at once and follow a problem from one log to the next.</p>
+    <a class="action" href="#download">Download, coming soon</a>
+  </div>
+  <figure class="timeline">
+    <svg viewBox="0 0 994 38" preserveAspectRatio="none" role="img" aria-label="Bars with the number of events over four months. Warnings and errors have their own colors."><path class="i" d="M0 32h5v3h-5zM6 20h6v15h-6zM19 26h6v9h-6zM26 27h5v8h-5zM45 26h6v9h-6zM52 16h5v19h-5zM58 26h6v9h-6zM65 24h5v11h-5zM155 23h5v12h-5zM168 25h5v10h-5zM174 18h6v17h-6zM181 24h5v11h-5zM187 21h6v14h-6zM194 18h5v17h-5zM200 24h6v11h-6zM207 24h5v11h-5zM213 34h6v1h-6zM219 25h6v10h-6zM226 25h5v10h-5zM232 23h6v12h-6zM239 25h5v10h-5zM271 20h6v15h-6zM284 25h5v10h-5zM290 25h6v10h-6zM297 25h5v10h-5zM303 34h5v1h-5zM310 25h5v10h-5zM316 25h6v10h-6zM323 23h5v12h-5zM336 25h5v10h-5zM361 19h6v16h-6zM374 25h6v10h-6zM394 20h5v15h-5zM407 25h5v10h-5zM413 21h6v14h-6zM420 13h5v22h-5zM432 21h6v14h-6zM445 19h6v16h-6zM452 19h5v15h-5zM458 25h6v10h-6zM465 24h5v11h-5zM497 23h5v12h-5zM503 23h6v11h-6zM516 24h6v11h-6zM529 22h6v13h-6zM536 23h5v12h-5zM542 25h6v10h-6zM549 23h5v12h-5zM555 25h6v10h-6zM568 24h5v11h-5zM574 25h6v10h-6zM581 23h5v12h-5zM587 20h6v15h-6zM594 13h5v22h-5zM613 11h6v22h-6zM620 19h5v15h-5zM626 9h6v22h-6zM633 16h5v15h-5zM639 20h5v15h-5zM645 21h6v12h-6zM652 15h5v20h-5zM658 32h6v3h-6zM665 19h5v11h-5zM671 17h6v18h-6zM678 22h5v13h-5zM684 21h6v12h-6zM699 17h4v19h-4zM704 22h5v13h-5zM710 23h5v12h-5zM716 21h6v14h-6zM742 20h6v15h-6zM762 20h5v13h-5zM813 12h6v23h-6zM820 22h5v13h-5zM826 14h6v21h-6zM833 32h5v3h-5zM839 21h6v14h-6zM846 22h5v13h-5zM858 10h6v25h-6zM865 22h5v13h-5zM871 34h6v2h-6zM878 19h5v16h-5zM884 21h6v14h-6zM891 18h5v17h-5zM897 21h6v14h-6zM910 20h6v15h-6zM917 20h5v15h-5zM942 4h6v29h-6zM949 22h5v13h-5zM981 21h6v14h-6zM988 22h5v13h-5z"/><path class="w" d="M0 35h5v1h-5zM6 35h6v1h-6zM19 35h6v1h-6zM26 35h5v1h-5zM45 35h6v1h-6zM52 35h5v1h-5zM58 35h6v1h-6zM65 35h5v1h-5zM155 35h5v1h-5zM168 35h5v1h-5zM174 35h6v1h-6zM181 35h5v1h-5zM187 35h6v1h-6zM194 35h5v1h-5zM200 35h6v1h-6zM207 35h5v1h-5zM213 35h6v1h-6zM219 35h6v1h-6zM226 35h5v1h-5zM232 35h6v1h-6zM239 35h5v1h-5zM271 35h6v1h-6zM284 35h5v1h-5zM290 35h6v1h-6zM297 35h5v1h-5zM303 35h5v1h-5zM310 35h5v1h-5zM316 35h6v1h-6zM323 35h5v1h-5zM336 35h5v1h-5zM361 35h6v1h-6zM374 35h6v1h-6zM394 35h5v1h-5zM407 35h5v1h-5zM413 35h6v1h-6zM420 35h5v1h-5zM432 35h6v1h-6zM445 35h6v1h-6zM452 34h5v2h-5zM458 35h6v1h-6zM465 35h5v1h-5zM497 35h5v1h-5zM503 34h6v2h-6zM516 35h6v1h-6zM529 35h6v1h-6zM536 35h5v1h-5zM542 35h6v1h-6zM549 35h5v1h-5zM555 35h6v1h-6zM568 35h5v1h-5zM574 35h6v1h-6zM581 35h5v1h-5zM587 35h6v1h-6zM594 35h5v1h-5zM613 33h6v2h-6zM620 34h5v1h-5zM626 31h6v2h-6zM633 31h5v1h-5zM639 35h5v1h-5zM645 33h6v1h-6zM652 35h5v1h-5zM658 35h6v1h-6zM665 30h5v1h-5zM671 35h6v1h-6zM678 35h5v1h-5zM684 33h6v1h-6zM699 36h4v1h-4zM704 35h5v1h-5zM710 35h5v1h-5zM716 35h6v1h-6zM742 35h6v1h-6zM762 33h5v1h-5zM813 35h6v1h-6zM820 35h5v1h-5zM826 35h6v1h-6zM839 35h6v1h-6zM846 35h5v1h-5zM858 35h6v1h-6zM865 35h5v1h-5zM878 35h5v1h-5zM884 35h6v1h-6zM891 35h5v1h-5zM897 35h6v1h-6zM910 35h6v1h-6zM917 35h5v1h-5zM942 33h6v1h-6zM949 35h5v1h-5zM981 35h6v1h-6zM988 35h5v1h-5z"/><path class="e" d="M0 36h5v2h-5zM6 36h6v2h-6zM19 36h6v2h-6zM26 36h5v2h-5zM45 36h6v2h-6zM52 36h5v2h-5zM58 36h6v2h-6zM65 36h5v2h-5zM155 36h5v2h-5zM168 36h5v2h-5zM174 36h6v2h-6zM181 36h5v2h-5zM187 36h6v2h-6zM194 36h5v2h-5zM200 36h6v2h-6zM207 36h5v2h-5zM213 36h6v2h-6zM219 36h6v2h-6zM226 36h5v2h-5zM232 36h6v2h-6zM239 36h5v2h-5zM271 36h6v2h-6zM284 36h5v2h-5zM290 36h6v2h-6zM297 36h5v2h-5zM303 36h5v2h-5zM310 36h5v2h-5zM316 36h6v2h-6zM323 36h5v2h-5zM336 36h5v2h-5zM361 36h6v2h-6zM374 36h6v2h-6zM394 36h5v2h-5zM407 36h5v2h-5zM413 36h6v2h-6zM420 36h5v2h-5zM432 36h6v2h-6zM445 36h6v2h-6zM452 36h5v2h-5zM458 36h6v2h-6zM465 36h5v2h-5zM497 36h5v2h-5zM503 36h6v2h-6zM516 36h6v2h-6zM529 36h6v2h-6zM536 36h5v2h-5zM542 36h6v2h-6zM549 36h5v2h-5zM555 36h6v2h-6zM568 36h5v2h-5zM574 36h6v2h-6zM581 36h5v2h-5zM587 36h6v2h-6zM594 36h5v2h-5zM613 35h6v3h-6zM620 35h5v3h-5zM626 33h6v5h-6zM633 32h5v6h-5zM639 36h5v2h-5zM645 34h6v4h-6zM652 36h5v2h-5zM658 36h6v2h-6zM665 31h5v7h-5zM671 36h6v2h-6zM678 36h5v2h-5zM684 34h6v4h-6zM699 37h4v1h-4zM704 36h5v2h-5zM710 36h5v2h-5zM716 36h6v2h-6zM742 36h6v2h-6zM762 34h5v4h-5zM813 36h6v2h-6zM820 36h5v2h-5zM826 36h6v2h-6zM833 35h5v3h-5zM839 36h6v2h-6zM846 36h5v2h-5zM858 36h6v2h-6zM865 36h5v2h-5zM871 36h6v2h-6zM878 36h5v2h-5zM884 36h6v2h-6zM891 36h5v2h-5zM897 36h6v2h-6zM910 36h6v2h-6zM917 36h5v2h-5zM942 34h6v4h-6zM949 36h5v2h-5zM981 36h6v2h-6zM988 36h5v2h-5z"/></svg>
+    <figcaption><span>20 August 2026</span><span>37,427 events of one System log, as RustyEvents draws them</span><span>29 December 2026</span></figcaption>
+  </figure>
+</header>
+
+<main>
+  <div class="shot">
+    <img src="images/rustyevents.png" width="1264" height="792" alt="RustyEvents with the System log open: the tree of logs, statistics by level, the timeline, the list of events and the details of a warning.">
+  </div>
+
+  <section id="features">
+    <h2>From a full log to the event that matters</h2>
+    <div class="tasks">
+      <div class="task">
+        <h3>Find the right log</h3>
+        <ul>
+          <li>All the logs of your PC, in the same tree as Windows Event Viewer.</li>
+          <li>Several logs, or all of them, in a single list ordered by date.</li>
+          <li>EVTX files from other computers, next to your own logs.</li>
+        </ul>
+      </div>
+      <div class="task">
+        <h3>Narrow it down</h3>
+        <ul>
+          <li>Filters by level, ID, source, computer and dates.</li>
+          <li>Search in event messages by words, exact phrases or prefixes.</li>
+          <li>A timeline you can drag over to choose the dates.</li>
+        </ul>
+      </div>
+      <div class="task">
+        <h3>Understand the problem</h3>
+        <ul>
+          <li>Everything that happened 1, 5 or 30 minutes around an event, in every log.</li>
+          <li>Repeated events in groups, with their count and first and last dates.</li>
+          <li>New events as Windows writes them, in the live view.</li>
+        </ul>
+      </div>
+      <div class="task">
+        <h3>Share the evidence</h3>
+        <ul>
+          <li>Export all the results, or only some events, to CSV or JSON.</li>
+          <li>Copy the message, the fields or the original XML of an event.</li>
+          <li>Exported dates are always in UTC, whatever you see on screen.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="demo">
+    <div>
+      <h2>Look for an update in two steps</h2>
+      <p>Group the repeated events of a log to see its shape. Then type part of an update number, and only the events that mention it remain.</p>
+    </div>
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="images/analysis.png">
+      <img src="images/demo.gif" width="1264" height="792" loading="lazy" alt="Recording of RustyEvents: statistics and groups of the System log, then a search for kb50* in the Setup log.">
+    </picture>
+  </section>
+
+  <section id="privacy" class="privacy">
+    <h2>Your logs stay on your PC</h2>
+    <div>
+      <p>There is no telemetry, no account and no online service. RustyEvents does not connect to the internet. It only reads, so it never changes a log or its settings, and it never asks for administrator rights.</p>
+      <p>Message search needs an index, stored in your Windows profile and only for the logs you choose. It contains the words of the messages, so protect it like the logs. You can delete it at any time. Security and other restricted logs are never indexed.</p>
+    </div>
+  </section>
+
+  <section class="facts">
+    <div>
+      <h2>Requirements</h2>
+      <ul>
+        <li>Windows 10 or 11, 64-bit. So far it has only been tested on Windows 11.</li>
+        <li>A graphics driver with OpenGL support.</li>
+        <li>No installation. Extract the ZIP file and open <code>rustyevents.exe</code>.</li>
+      </ul>
+    </div>
+    <div>
+      <h2>Good to know</h2>
+      <ul>
+        <li>It uses about 80 MB of memory when idle.</li>
+        <li>The Security log needs administrator rights and cannot be searched by message.</li>
+        <li>Windows may refuse to read analytic and debug logs.</li>
+        <li>The executable is not signed, so Windows may show a warning.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="download">
+    <h2>Download</h2>
+    <p class="notice">There is no public release yet. The first one will be a beta, 0.1.0, as a ZIP file with its SHA-256.</p>
+    <p><span class="pending">Download link pending</span></p>
+  </section>
+</main>
+
+<footer>
+  <p>RustyEvents is free software under the MIT license. Source code: <span class="pending">link pending</span>.</p>
+  <p>It is developed with AI assistance, under the direction of its maintainer. The interface is available in English and Spanish.</p>
+  <p>RustyEvents is not affiliated with Microsoft or the Rust Foundation. Windows is a trademark of the Microsoft group of companies.</p>
+</footer>
+</div>
+</body>
+</html>

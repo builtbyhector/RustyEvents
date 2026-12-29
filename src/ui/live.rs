@@ -7,13 +7,13 @@ use std::{
 };
 
 use eframe::egui::{self, RichText, Ui};
-use wintrace::{
+use rustyevents::{
     analysis::Analysis,
     domain::{EventSummary, TraceError},
     service::{LiveUpdate, Request},
 };
 
-use super::{PageState, Scope, WinTrace, is_channel, poll_once, text, theme};
+use super::{PageState, RustyEvents, Scope, is_channel, poll_once, text, theme};
 
 /// Rows kept while events arrive. The oldest ones leave the table, not Windows.
 const MAX_ROWS: usize = 10_000;
@@ -50,7 +50,7 @@ impl Live {
     }
 }
 
-impl WinTrace {
+impl RustyEvents {
     pub(super) fn toggle_live(&mut self) {
         self.live = match self.live {
             Some(_) => None,
@@ -278,7 +278,7 @@ fn insert(rows: &mut VecDeque<EventSummary>, event: &EventSummary) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wintrace::domain::EventTime;
+    use rustyevents::domain::EventTime;
 
     fn event(channel: &str, record_id: u64, seconds: u64) -> EventSummary {
         EventSummary {

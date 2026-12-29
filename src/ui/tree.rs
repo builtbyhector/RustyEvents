@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use wintrace::service::ChannelInfo;
+use rustyevents::service::ChannelInfo;
 
 use super::text;
 
@@ -235,7 +235,7 @@ fn place<'a>(name: &'a str, publisher: &'a str, title: Option<&'a str>) -> (Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wintrace::{domain::Cancellation, eventlog};
+    use rustyevents::{domain::Cancellation, eventlog};
 
     fn channel(name: &str, publisher: &str) -> ChannelInfo {
         ChannelInfo {

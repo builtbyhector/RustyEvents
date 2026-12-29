@@ -1,9 +1,9 @@
 [package]
-name = "wintrace"
+name = "rustyevents"
 version = "0.1.0-rc.2"
 edition = "2024"
 rust-version = "1.88"
-description = "Visor local y de solo lectura para los registros de eventos de Windows"
+description = "Local, read-only viewer for Windows event logs"
 license = "MIT"
 
 [dependencies]

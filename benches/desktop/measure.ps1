@@ -3,7 +3,7 @@ param(
     [ValidateSet('Probe','Baseline','Manual')] [string] $Mode = 'Probe',
     [ValidateSet('Elevated','StandardIndexed')] [string] $Campaign = 'Elevated',
     [ValidateRange(1,100)] [int] $Repetitions = 10,
-    [string] $Executable = "$PSScriptRoot/../../target/release/wintrace.exe",
+    [string] $Executable = "$PSScriptRoot/../../target/release/rustyevents.exe",
     [string] $Output,
     [string] $EvtxPath,
     [UInt16] $EventId,
@@ -54,7 +54,7 @@ public static class BenchmarkDesktop {
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 $callerToken = [BenchmarkDesktop]::Token($PID)
 $caller = $callerToken.Split('|')
-$campaignProfile = Join-Path ([IO.Path]::GetTempPath()) ('wintrace-campaign-' + [Guid]::NewGuid().ToString('N'))
+$campaignProfile = Join-Path ([IO.Path]::GetTempPath()) ('rustyevents-campaign-' + [Guid]::NewGuid().ToString('N'))
 $profilePath = $campaignProfile
 $indexed = $Campaign -eq 'StandardIndexed'
 $indexReady = $false
@@ -118,7 +118,7 @@ function Wait-Window($Process) {
 function Close-Viewer($Process) {
     if ($null -ne $Process -and !$Process.HasExited) {
         if ($Process.CloseMainWindow()) { $null = $Process.WaitForExit(3000) }
-        if (!$Process.HasExited -and $Process.ProcessName -eq 'wintrace' -and $Mode -eq 'Baseline') {
+        if (!$Process.HasExited -and $Process.ProcessName -eq 'rustyevents' -and $Mode -eq 'Baseline') {
             # Only our own fresh benchmark process with an isolated profile.
             $Process.Kill()
             $null = $Process.WaitForExit(3000)
@@ -170,7 +170,7 @@ function Measure-Resources([int] $Run, [string] $App, $Process) {
 }
 
 if ($Mode -eq 'Probe') {
-    foreach ($app in @('WinTrace','EventViewer')) {
+    foreach ($app in @('RustyEvents','EventViewer')) {
         $process = $null
         try {
             $process = Start-Viewer $app
@@ -192,9 +192,9 @@ try {
     for ($run = 1; $run -le $Repetitions; $run++) {
         $round = [Collections.Generic.List[object]]::new()
         if ($Mode -eq 'Manual' -and !$indexed) { $profilePath = Join-Path $campaignProfile "run-$run" }
-        $order = if ($Mode -eq 'Baseline') { @('WinTrace') }
-            elseif ($run % 2 -eq 1) { @('WinTrace','EventViewer') }
-            else { @('EventViewer','WinTrace') }
+        $order = if ($Mode -eq 'Baseline') { @('RustyEvents') }
+            elseif ($run % 2 -eq 1) { @('RustyEvents','EventViewer') }
+            else { @('EventViewer','RustyEvents') }
         foreach ($app in $order) {
             $process = $null
             try {
@@ -221,11 +221,11 @@ try {
                     Start-Sleep -Seconds 8
                     foreach ($row in (Measure-Resources $run $app $process)) { $rows.Add($row) }
                 } elseif ($indexed) {
-                    if ($app -eq 'WinTrace' -and !$indexReady) {
+                    if ($app -eq 'RustyEvents' -and !$indexReady) {
                         $rows.Add((Measure-Action $run $app 'index_initial' 'Abre Índices. Habilita solo System y confirma cuando figure listo, con cobertura completa.'))
                         $indexReady = $true
                     }
-                    $round.Add((Measure-Action $run $app 'search_live_first' "Abre System, espera a que el índice de WinTrace esté listo si corresponde, y empieza desde la fila más reciente. Prepara '$SearchText'. F9 al ver la primera coincidencia acordada."))
+                    $round.Add((Measure-Action $run $app 'search_live_first' "Abre System, espera a que el índice de RustyEvents esté listo si corresponde, y empieza desde la fila más reciente. Prepara '$SearchText'. F9 al ver la primera coincidencia acordada."))
                 } else {
                     $cases = [ordered]@{
                         system_to_application = 'En System sin filtros, cambia a Application y confirma su primera fila.'

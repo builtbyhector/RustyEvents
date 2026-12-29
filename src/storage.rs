@@ -487,7 +487,7 @@ mod tests {
     impl TempIndex {
         fn new(name: &str) -> Self {
             let path =
-                std::env::temp_dir().join(format!("wintrace-{}-{name}.db", std::process::id()));
+                std::env::temp_dir().join(format!("rustyevents-{}-{name}.db", std::process::id()));
             Self(path)
         }
 
