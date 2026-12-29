@@ -1,0 +1,18 @@
+//! WinTrace's read-only event model and Windows Event Log adapter.
+
+#![deny(unsafe_code)]
+#![warn(missing_docs)]
+
+pub mod domain;
+
+#[cfg(windows)]
+pub mod eventlog;
+
+#[cfg(windows)]
+pub mod indexer;
+
+#[cfg(windows)]
+pub mod service;
+
+#[cfg(windows)]
+pub mod storage;

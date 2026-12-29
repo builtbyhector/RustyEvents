@@ -1,0 +1,92 @@
+# Benchmarks
+
+## Protocolo
+
+Usa el mismo equipo, versión de Windows, cuenta, configuración energética, canal, conjunto de datos y ejecutable para cada comparación. Registra la versión de Rust, el perfil, las características de Cargo y la carga del equipo. Las pruebas nativas leen registros existentes. Un canal puede recibir eventos entre muestras. Para comparaciones controladas usa una máquina de referencia con actividad estable y registra el tamaño del canal y los límites de la consulta.
+
+| Fase | Comando o configuración | Intervalo medido |
+|---|---|---|
+| Lectura de metadatos | `cargo bench --bench eventlog` | Consulta, lotes, conversión de hasta 512 resúmenes y comprobación de la página siguiente. |
+| Renderizado de mensajes | `WINTRACE_BENCH_PHASE=message` en el entorno y `cargo bench --bench eventlog` | Apertura de recursos del proveedor y `EvtFormatMessage` para el mismo evento. La consulta del handle queda fuera del intervalo. |
+| Última página | `WINTRACE_BENCH_PHASE=deep` en el entorno y `cargo bench --bench eventlog` | Lectura de la página más antigua del canal con el cursor obtenido al recorrerlo. |
+| Preparación del índice | `WINTRACE_BENCH_PHASE=documents` en el entorno y `cargo bench --bench eventlog` | Lectura de los últimos 2048 eventos con su mensaje, sin escribir en SQLite. |
+| Indexación FTS5 | `cargo bench --bench fts5` | Inserción de un millón de documentos sintéticos en un índice en disco, en transacciones de 512. La generación queda fuera del intervalo. |
+| Página de búsqueda | Mismo benchmark de FTS5, líneas `fts5_page` | Apertura de la conexión y página de 512 eventos. `first_us` es el tiempo hasta el primer lote y `elapsed_us` hasta completar la página. |
+| Fases de FTS5 | Mismo benchmark de FTS5, líneas `fts5_phase` | Total, recorrido, puntuación y orden por relevancia de todas las coincidencias, que el visor no ejecuta. |
+
+`WINTRACE_BENCH_CHANNEL` selecciona el canal para el benchmark nativo y su valor por defecto es System. Para mensajes, `WINTRACE_BENCH_EVENT_ID` permite elegir un ID de la primera página cuyo proveedor tenga recursos disponibles. `WINTRACE_BENCH_DOCUMENTS` cambia el tamaño de la carga FTS5. Los documentos sintéticos se generan exclusivamente en el benchmark y el visor no los utiliza.
+
+### Caché fría y caliente
+
+- **Caché del sistema fría.** Compila antes de la sesión de medida. Ejecuta el binario de benchmark directamente como primera consulta de la fase tras un arranque limpio de la máquina de referencia. Repite con otro arranque por muestra y registra el estado de caché verificable. Una primera muestra en un proceso nuevo puede encontrar el archivo del registro o las DLL del proveedor ya en caché.
+- **Caché caliente.** Usa las muestras 1 a 10 de un proceso con los mismos parámetros. Reporta la mediana y el rango. Para mensajes, prepara siempre el mismo evento antes de empezar a medir y selecciona el mismo proveedor en ambas condiciones.
+- **FTS5 en disco.** Cada muestra de `fts5_page` abre una conexión nueva, como hace el visor en cada página. El archivo se acaba de escribir, así que está en la caché del sistema.
+
+### Medidas de escritorio
+
+Con `WINTRACE_DEBUG=1`, el visor registra el tiempo desde la entrada en `main` hasta que tiene eventos para dibujar, y los fotogramas que ocupan más de 16 ms de CPU. Mide la memoria en reposo como working set y memoria privada, indicando el tiempo desde la carga de la primera página, el canal, el detalle seleccionado y el controlador gráfico. Obtén el tamaño del ejecutable en bytes del mismo artefacto de release.
+
+## Objetivos orientativos
+
+| Métrica | Objetivo |
+|---|---:|
+| Arranque hasta primera vista interactiva | < 1 s |
+| RAM en reposo | < 50 MB |
+| Ejecutable | < 25 MB |
+| Búsqueda indexada en un millón de eventos | < 100 ms |
+
+## Resultados con índice persistente
+
+Una sesión del 29 de diciembre de 2026 en el mismo equipo que la sección siguiente. System contenía 37 496 eventos en 74 páginas. Las medianas y los rangos corresponden a 10 repeticiones en caliente.
+
+| Operación nativa | Mediana | Rango |
+|---|---:|---:|
+| 512 resúmenes de System | 8,93 ms | 8,43–11,91 ms |
+| Última página de System | 2,78 ms | 2,56–3,71 ms |
+| 2048 eventos con mensaje | 492 ms | 482–515 ms |
+
+La primera serie sobre el código anterior dio 12,3 ms para los 512 resúmenes, dentro de la variación entre sesiones, por lo que no se considera una mejora. Un programa de prueba externo comparó las alternativas en el mismo canal. Leer los primeros 64 eventos al 95 % de profundidad tardó 67,7 ms con el predicado XPath y 1,1 ms con `EvtSeek`. Formatear mensajes costó 4,1 ms por evento al abrir el proveedor cada vez y 0,26 ms con el proveedor en caché.
+
+| Búsqueda en un millón de eventos sintéticos | Primer lote | Página de 512 |
+|---|---:|---:|
+| Palabra selectiva | 3,07 ms | 9,12 ms |
+| Palabra común a todos | 2,51 ms | 3,90 ms |
+| Frase común a todos | 2,93 ms | 4,41 ms |
+| Palabra común e ID poco frecuente | 5,71 ms | 13,81 ms |
+| Palabra común en el 5 % más antiguo | 83,35 ms | 86,57 ms |
+| Palabra común en todo el rango de fechas | 2,88 ms | 4,43 ms |
+| Prefijo común a todos | **516,37 ms** | 519,75 ms |
+
+| Fase sobre el millón de coincidencias | Mediana |
+|---|---:|
+| Calcular el total | 73,6 ms |
+| Recorrerlas | 85,2 ms |
+| Puntuarlas con bm25 | 1185,6 ms |
+| Obtener las 50 primeras por relevancia | 1198,2 ms |
+
+La puntuación con bm25 explica casi todo el tiempo de la consulta común anterior. El visor ordena por registro y no la calcula. Un prefijo supera el objetivo cuando coincide con cientos de miles de eventos, porque FTS5 combina todas sus coincidencias antes de devolver la primera.
+
+El índice de un millón de documentos cortos se escribió en 12,4 s y ocupó 78,7 MB. El de System, con mensajes reales, ocupó 5,5 MB.
+
+`wintrace.exe` ocupa unos 7,0 MB con SQLite incluido, frente a 5,13 MB. En cuatro arranques tuvo eventos para dibujar entre 437 y 459 ms después de entrar en `main`. En reposo ocupó 72,8 MB residentes y 96,1 MB privados con la lista cargada, y 83,8 MB residentes tras indexar System. No consumió CPU medible en intervalos de 4 s. Durante la indexación de System no se registró ningún fotograma lento.
+
+Una ventana vacía de eframe con el mismo controlador ocupó 118 MB residentes y 130,6 MB privados en una única medición. El objetivo de 50 MB no es alcanzable en este equipo con el método de dibujo actual.
+
+Quedan pendientes la caché de sistema fría, otros controladores gráficos y un canal real de un millón de eventos.
+
+## Resultados de la primera fase
+
+Una ejecución en Windows x64, compilación del sistema `10.0.26300.0`, procesador AMD64 familia 23 modelo 8, Rust estable `1.101.0` con destino `x86_64-pc-windows-msvc` y perfil optimizado. La muestra inicial de cada serie se informa por separado. La caché del sistema operativo no se controló en esta sesión.
+
+| Operación | Primera muestra | Mediana de 10 repeticiones | Rango de las repeticiones |
+|---|---:|---:|---:|
+| 512 resúmenes de System | 13,089 ms | 9,320 ms | 8,516–11,689 ms |
+| Mensaje de System, ID 10016, salida UTF-8 de 679 bytes | 1,992 ms | 1,010 ms | 0,807–1,175 ms |
+| FTS5, consulta selectiva `timeout`, 50 resultados | 1,941 ms | 1,664 ms | 1,428–2,136 ms |
+| FTS5, consulta común `service`, 50 resultados | 1079,741 ms | 1067,116 ms | 1047,910–1500,263 ms |
+
+La creación del índice en memoria con un millón de documentos sintéticos tardó **3,711 s**, incluida la generación de los documentos. `timeout` coincidió con 1003 documentos y `service` con el millón completo. La consulta común con ranking superó los 100 ms en todas las muestras.
+
+`wintrace.exe` ocupó **5 140 480 bytes**. Se tomaron tres muestras de memoria del proceso de release a partir de ocho segundos después de abrir la aplicación, con la primera página de System cargada y sin un detalle seleccionado. Las tres registraron **77 811 712 bytes de working set** y **97 361 920 bytes de memoria privada** con los módulos OpenGL del sistema y del controlador NVIDIA `32.0.15.9186` cargados. El working set observado superó el objetivo de 50 MB.
+
+Las medidas de FTS5 de esta sección corresponden a un índice en memoria con orden por relevancia, ya retirado.
