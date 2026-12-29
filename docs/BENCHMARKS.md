@@ -67,7 +67,7 @@ Las series solo escriben etiquetas fijas, tiempos y unidades en el CSV. Conserva
 
 ### Línea base de WinTrace 0.1.0-rc.1
 
-Diez lanzamientos de WinTrace en Windows x64 `10.0.26300.0`, con integridad media, perfil temporal aislado, System como vista inicial y sin interacción ni indexación. El ejecutable se compiló del commit `04ccb06` con `cargo build --release --locked` y ocupó 8 503 296 bytes. Las muestras de memoria se tomaron después de la ventana de CPU inicial de aproximadamente tres segundos y una espera adicional de ocho segundos. La CPU en reposo se observó durante los cuatro segundos siguientes. Son contadores del proceso de WinTrace. La actividad de otros procesos del sistema no se aisló.
+Diez lanzamientos de WinTrace en Windows x64 `10.0.26300.0`, con integridad media, perfil temporal aislado, System como vista inicial y sin interacción ni indexación. El ejecutable se compiló del commit `c5bf7f3` con `cargo build --release --locked` y ocupó 8 503 296 bytes. Las muestras de memoria se tomaron después de la ventana de CPU inicial de aproximadamente tres segundos y una espera adicional de ocho segundos. La CPU en reposo se observó durante los cuatro segundos siguientes. Son contadores del proceso de WinTrace. La actividad de otros procesos del sistema no se aisló.
 
 | Métrica | n | Mediana | P90 |
 |---|---:|---:|---:|

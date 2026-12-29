@@ -1,16 +1,22 @@
 # RustyEvents
 
-[English](README.md) · [Licencia MIT](LICENSE)
+**Windows ya apuntó qué falló. RustyEvents te ayuda a encontrar dónde.**
 
-Visor de eventos local y de código abierto para Windows. Consulta los registros del sistema y archivos EVTX con una interfaz de escritorio en español e inglés, todos los registros en su jerarquía original, búsqueda en varios a la vez, eventos en directo, agrupación de los repetidos y exportación a CSV y JSON.
+[**Descargar para Windows (ZIP)**](https://github.com/builtbyhector/RustyEvents/releases/download/v0.1.0-rc.2/RustyEvents-0.1.0-rc.2-windows-x64.zip) · [Todas las versiones](https://github.com/builtbyhector/RustyEvents/releases) · [Read in English](README.md)
+
+Visor de eventos local, de solo lectura y de código abierto para Windows. Consulta los registros del sistema y archivos EVTX con una interfaz de escritorio en español e inglés, todos los registros en su jerarquía original, búsqueda en varios a la vez, eventos en directo, agrupación de los repetidos y exportación a CSV y JSON.
+
+Es para administradores de sistemas, personal de soporte, desarrolladores y cualquiera que haya abierto el Visor de eventos, visto una pared roja y vuelto a cerrarlo con disimulo.
 
 ![RustyEvents con el registro Sistema, las estadísticas, la línea temporal y los detalles de un evento](docs/images/rustyevents.png)
+
+(Sí, la advertencia de la captura es DistributedCOM 10016. Siempre es DistributedCOM 10016.)
 
 Versión actual: **0.1.0-rc.2**, candidata a la beta pública v0.1.0. Consulta las [limitaciones conocidas](#limitaciones-conocidas).
 
 ## Descargar y abrir
 
-Todavía no hay una versión pública. Cuando exista, estará en la página de versiones de este repositorio, en un ZIP con su SHA-256. Extrae el ZIP y abre `rustyevents.exe`. No necesita instalación.
+[Descarga el ZIP](https://github.com/builtbyhector/RustyEvents/releases/download/v0.1.0-rc.2/RustyEvents-0.1.0-rc.2-windows-x64.zip), extráelo donde quieras y abre `rustyevents.exe`. No necesita instalación. Junto al ZIP se publica su SHA-256, que puedes comparar con el resultado de `Get-FileHash` en PowerShell.
 
 Requiere Windows 10 u 11 de 64 bits y un controlador gráfico con OpenGL. El desarrollo y las pruebas se han hecho solo en Windows 11.
 
@@ -39,7 +45,7 @@ El menú **Análisis** reúne las funciones avanzadas:
 
 - **Estadísticas.** Muestra el total, los eventos por nivel y una línea temporal. Pulsa un nivel para filtrar por él, o pulsa y arrastra sobre las barras para acotar las fechas. Requiere leer todas las coincidencias, así que solo se calculan cuando las pides, salvo que actives **Calcular siempre las estadísticas**.
 - **Agrupar eventos repetidos.** Reúne los iguales con su número de apariciones y la fecha del primero y el último. Pulsa un grupo para ver todos sus eventos.
-- **Correlación temporal.** Muestra lo que ocurrió 1, 5 o 30 minutos antes y después del evento seleccionado en todos los registros.
+- **Correlación temporal.** Muestra lo que ocurrió 1, 5 o 30 minutos antes y después del evento seleccionado, en los registros con eventos que tu cuenta puede leer. Pueden faltar los restringidos y los analíticos o de depuración que Windows no permite leer. Si el evento procede de un archivo EVTX, solo busca en los archivos EVTX abiertos.
 - **Índices de búsqueda.** Gestiona los índices que usa la búsqueda en mensajes.
 
 **En directo** añade los eventos nuevos que cumplen los filtros. Puedes pausar la lista y reanudarla sin perder los que lleguen mientras tanto. La flecha de la barra vuelve a la consulta anterior.
@@ -105,7 +111,7 @@ RustyEvents no tiene telemetría, cuentas ni servicios en línea, y no se conect
 
 ## Limitaciones conocidas
 
-- La memoria residente en reposo ronda los 80 MB, en su mayor parte del controlador OpenGL.
+- La memoria residente en reposo ronda los 80 MB.
 - La búsqueda `prefijo*` tarda cerca de 0,5 s cuando coincide con un millón de eventos.
 - Security y los demás canales restringidos no admiten búsqueda en mensajes.
 - Los registros analíticos y de depuración aparecen en el árbol, pero Windows puede rechazar su lectura.

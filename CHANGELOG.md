@@ -1,6 +1,6 @@
 # Historial de cambios
 
-## 0.1.0-rc.2 · Sin publicar
+## 0.1.0-rc.2
 
 - El proyecto pasa a llamarse RustyEvents. Las preferencias y los índices de WinTrace se conservan. El ejecutable es ahora `rustyevents.exe`.
 - El paquete incluye las licencias del software de terceros.
@@ -17,7 +17,7 @@
 - El ejecutable distribuido no contiene rutas del equipo en el que se compiló.
 - Los índices creados con una versión anterior se reconstruyen una vez, al abrir la aplicación.
 
-## 0.1.0-rc.1 · Sin publicar
+## 0.1.0-rc.1 · Versión interna
 
 - Archivos EVTX locales con los mismos filtros, agrupación y detalles que un canal.
 - Exportación a CSV y JSON de todos los resultados o de los eventos seleccionados, con progreso y cancelación.

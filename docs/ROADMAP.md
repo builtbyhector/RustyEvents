@@ -35,5 +35,5 @@ Las funciones de esta versión están cerradas. Falta validar y preparar la publ
 
 ## Aplazado por decisión del proyecto
 
-- **Memoria residente superior a 50 MB.** La mayor parte corresponde al controlador OpenGL y reducirla exige otro motor gráfico. No se cambiará en esta fase.
+- **Memoria residente superior a 50 MB.** No se ha determinado qué parte corresponde a la aplicación, a la biblioteca gráfica y al controlador. No se cambiará en esta fase.
 - **Prefijos muy comunes.** `prefijo*` tarda cerca de 0,5 s cuando coincide con un millón de eventos, porque FTS5 combina todas las coincidencias antes de devolver la primera. No bloquea el desarrollo.
