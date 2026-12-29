@@ -157,7 +157,7 @@ impl WinTrace {
             let count_width = count
                 .as_ref()
                 .map_or(0.0, |count| 8.0 + 6.5 * count.len() as f32);
-            let label = RichText::new(text::short_channel(name)).size(12.0);
+            let label = RichText::new(text::short_name(name)).size(12.0);
             // The layout keeps the name at the left, which centered buttons do not.
             let width = (ui.available_width() - count_width).max(40.0);
             let response = ui

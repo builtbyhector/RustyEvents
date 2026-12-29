@@ -188,7 +188,7 @@ impl WinTrace {
                                 };
                                 let count = count.map_or(text::MISSING.into(), text::number);
                                 let cells = [
-                                    (text::short_channel(&status.channel), theme::INK),
+                                    (text::short_name(&status.channel), theme::INK),
                                     (&state, color),
                                     (&count, theme::INK),
                                     (&text::bytes(status.bytes), theme::INK),

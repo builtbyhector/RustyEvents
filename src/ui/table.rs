@@ -58,7 +58,7 @@ impl WinTrace {
                 let texts = [
                     (level.as_str(), theme::level_color(event.level)),
                     (&time, theme::INK),
-                    (text::short_channel(&event.channel), theme::MUTED),
+                    (text::short_name(&event.channel), theme::MUTED),
                     (&event.provider, theme::INK),
                     (&event_id, theme::INK),
                     (&record, theme::MUTED),
@@ -70,6 +70,11 @@ impl WinTrace {
                     *cell = (text, color, width);
                 }
                 let response = theme::row(ui, index, active, &cells);
+                if self.live.as_ref().is_some_and(|live| live.is_recent(event)) {
+                    let mark = egui::vec2(3.0, response.rect.height());
+                    let mark = egui::Rect::from_min_size(response.rect.min, mark);
+                    ui.painter().rect_filled(mark, 0.0, theme::ACCENT);
+                }
                 if response.clicked() {
                     chosen = Some(index);
                 }

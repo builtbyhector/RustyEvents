@@ -2,7 +2,9 @@
 
 mod details;
 mod indexes;
+mod live;
 mod sidebar;
+mod summary;
 mod table;
 mod text;
 mod theme;
@@ -17,6 +19,7 @@ use std::{
 
 use eframe::egui::{self, Frame, Key, Modifiers};
 use wintrace::{
+    analysis::Analysis,
     domain::{ErrorKind, EventDetail, EventFilter, EventSummary, EventTime, TraceError},
     eventlog::PRIMARY_CHANNELS,
     indexer::IndexConfig,
@@ -26,7 +29,9 @@ use wintrace::{
 
 use details::DetailTab;
 use indexes::IndexPanel;
+use live::Live;
 use sidebar::Sidebar;
+use summary::Summary;
 use toolbar::FilterInputs;
 
 /// Pause after the last keystroke before a search starts.
@@ -56,6 +61,7 @@ enum Scope {
 struct View {
     scope: Scope,
     inputs: FilterInputs,
+    grouped: bool,
     selected: Option<EventSummary>,
 }
 
@@ -87,6 +93,13 @@ pub(super) struct WinTrace {
     start: Option<PagePosition>,
     previous: Vec<PagePosition>,
     older: Option<PagePosition>,
+
+    analysis_job: Option<Request<Analysis>>,
+    analysis: Option<Analysis>,
+    summary: Summary,
+    /// The table shows one row per repeated event.
+    grouped: bool,
+    live: Option<Live>,
 
     scroll_revision: u64,
     scroll_offset: f32,
@@ -131,6 +144,11 @@ impl WinTrace {
             start: None,
             previous: Vec::new(),
             older: None,
+            analysis_job: None,
+            analysis: None,
+            summary: Summary::default(),
+            grouped: false,
+            live: None,
             scroll_revision: 0,
             scroll_offset: 0.0,
             scroll_to: None,
@@ -204,7 +222,14 @@ impl WinTrace {
                 self.request = PageRequest::first(self.scope_channels(), filter);
                 self.previous.clear();
                 self.failures.clear();
-                self.load(self.request.clone());
+                self.analysis_job = None;
+                self.analysis = None;
+                self.update_summary();
+                if self.live.is_some() {
+                    self.start_live();
+                } else {
+                    self.load(self.request.clone());
+                }
             }
             Err(message) => {
                 self.invalid_input = Some(message);
@@ -215,11 +240,12 @@ impl WinTrace {
 
     fn stop_reading(&mut self) {
         self.page_job = None;
+        self.analysis_job = None;
     }
 
-    fn load(&mut self, request: PageRequest) {
+    fn reset_page(&mut self) {
         // Dropping the old jobs cancels them before the new one is queued.
-        self.stop_reading();
+        self.page_job = None;
         self.detail_job = None;
         self.detail = None;
         self.selected = None;
@@ -229,8 +255,12 @@ impl WinTrace {
         self.scroll_revision = self.scroll_revision.wrapping_add(1);
         self.scroll_offset = 0.0;
         self.scroll_to = None;
-        self.awaiting_index = request.filter().text.is_some() && self.coverage().syncing > 0;
         self.page_state = PageState::Loading;
+    }
+
+    fn load(&mut self, request: PageRequest) {
+        self.reset_page();
+        self.awaiting_index = request.filter().text.is_some() && self.coverage().syncing > 0;
         self.page_job = Some(self.service.page(request));
     }
 
@@ -258,12 +288,15 @@ impl WinTrace {
 
     /// Remembers the current view so that a drill-down can be undone.
     fn push_view(&mut self) {
+        // The new view looks at the past.
+        self.live = None;
         if self.views.len() == MAX_VIEWS {
             self.views.remove(0);
         }
         self.views.push(View {
             scope: self.scope.clone(),
             inputs: self.inputs.clone(),
+            grouped: self.grouped,
             selected: self.selected.clone(),
         });
     }
@@ -274,6 +307,7 @@ impl WinTrace {
         };
         self.scope = view.scope;
         self.inputs = view.inputs;
+        self.grouped = view.grouped;
         self.pending_selection = view.selected;
         self.run();
     }
@@ -289,6 +323,7 @@ impl WinTrace {
             |ticks| EventTime::from_filetime(ticks).map_or(String::new(), |time| time.to_string());
         self.push_view();
         self.scope = Scope::All;
+        self.grouped = false;
         self.inputs = FilterInputs {
             from: edge(ticks.saturating_sub(margin)),
             until: edge(ticks.saturating_add(margin)),
@@ -326,7 +361,13 @@ impl WinTrace {
             self.follow_indexes();
         }
         self.poll_page();
-        if self.page_job.is_some() || self.detail_job.is_some() || self.catalog_job.is_some() {
+        self.poll_live(ctx);
+        self.poll_analysis();
+        if self.page_job.is_some()
+            || self.analysis_job.is_some()
+            || self.detail_job.is_some()
+            || self.catalog_job.is_some()
+        {
             // Also detects an unexpectedly disconnected worker with no output to wake the UI.
             ctx.request_repaint_after(Duration::from_millis(100));
         }
@@ -382,6 +423,8 @@ impl WinTrace {
                     self.older = edges.older;
                     if self.previous.is_empty() {
                         self.failures = edges.failures;
+                        // The first page does not compete with the count.
+                        self.analyse();
                     } else {
                         self.failures.extend(edges.failures);
                     }
@@ -450,7 +493,12 @@ impl eframe::App for WinTrace {
                     )
                     .show_inside(ui, |ui| self.details(ui));
                 self.header(ui);
-                self.table(ui);
+                self.summary_strip(ui);
+                if self.grouped {
+                    self.group_table(ui);
+                } else {
+                    self.table(ui);
+                }
             });
     }
 }

@@ -74,7 +74,7 @@ impl WinTrace {
                         .add(
                             TextEdit::singleline(&mut self.inputs.search)
                                 .hint_text(theme::hint(text::SEARCH_HINT))
-                                .desired_width((ui.available_width() - 330.0).clamp(160.0, 520.0)),
+                                .desired_width((ui.available_width() - 390.0).clamp(160.0, 520.0)),
                         )
                         .on_hover_text(text::SEARCH_HELP);
                     search.widget_info(|| {
@@ -95,6 +95,23 @@ impl WinTrace {
                     }
                     let active = self.inputs.active();
                     ui.toggle_value(&mut self.filters_open, text::filters(active));
+                    if ui
+                        .toggle_value(&mut self.grouped, text::GROUP)
+                        .on_hover_text(text::GROUP_HINT)
+                        .changed()
+                    {
+                        self.update_summary();
+                    }
+                    let mut live = self.live.is_some();
+                    let ready = self.catalog.complete;
+                    if ui
+                        .add_enabled_ui(ready, |ui| ui.toggle_value(&mut live, text::LIVE))
+                        .inner
+                        .on_hover_text(text::LIVE_HINT)
+                        .changed()
+                    {
+                        self.toggle_live();
+                    }
                     ui.toggle_value(&mut self.indexes.open, text::INDEXES);
                 });
             });
@@ -193,7 +210,11 @@ impl WinTrace {
                 if ui.button(text::REFRESH).on_hover_text("F5").clicked() {
                     self.refresh();
                 }
-                self.navigation(ui);
+                if self.live.is_some() {
+                    self.live_controls(ui);
+                } else if !self.grouped {
+                    self.navigation(ui);
+                }
             });
         });
         ui.add_space(4.0);
@@ -206,6 +227,7 @@ impl WinTrace {
                 ui.spinner();
                 if ui.button(text::CANCEL).clicked() {
                     self.stop_reading();
+                    self.live = None;
                     self.page_state = PageState::Cancelled;
                 }
             }

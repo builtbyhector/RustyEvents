@@ -1,6 +1,6 @@
 //! Visible text. A future translation replaces this module.
 
-use wintrace::domain::{ErrorKind, EventSummary, TraceError};
+use wintrace::domain::{ErrorKind, EventSummary, EventTime, TraceError};
 
 pub(super) const CHANNEL: &str = "Canal";
 pub(super) const CHANNEL_SEARCH: &str = "Buscar canal";
@@ -51,6 +51,20 @@ pub(super) const FILTER_COMPUTER: &str = "Filtrar por este equipo";
 pub(super) const NEARBY: &str = "Eventos cercanos";
 pub(super) const NEARBY_HINT: &str =
     "Muestra lo que ocurrió alrededor de este evento en todos los canales";
+
+pub(super) const LIVE: &str = "En directo";
+pub(super) const LIVE_HINT: &str = "Añade los eventos nuevos que cumplen los filtros";
+pub(super) const GROUP: &str = "Agrupar";
+pub(super) const GROUP_HINT: &str = "Reúne los eventos repetidos. Pulsa un grupo para verlos todos";
+pub(super) const GROUP_ORDER_HINT: &str = "Pulsa Veces o Último para ordenar";
+pub(super) const GROUPS_LIMITED: &str =
+    "Hay demasiados grupos distintos. El total incluye también los que no se muestran.";
+pub(super) const OCCURRENCES: &str = "Veces";
+pub(super) const FIRST_SEEN: &str = "Primero (UTC)";
+pub(super) const LAST_SEEN: &str = "Último (UTC)";
+pub(super) const COUNTING: &str = "Contando coincidencias…";
+pub(super) const PARTIAL: &str = "El recuento no ha llegado al final. Hay al menos estos eventos.";
+pub(super) const LEVEL_HINT: &str = "Pulsa para filtrar por este nivel o quitar el filtro";
 
 pub(super) const INDEXES: &str = "Índices";
 pub(super) const INDEX_SCOPE: &str = "La búsqueda en mensajes usa un índice por canal en tu perfil de Windows. Guarda las palabras de los mensajes y las propiedades de los eventos.";
@@ -124,8 +138,8 @@ pub(super) fn channel_count(count: usize) -> String {
     format!("{count} {}", plural(count, "canal", "canales"))
 }
 
-/// Omits the prefix that most channels share, which hides the rest in narrow columns.
-pub(super) fn short_channel(name: &str) -> &str {
+/// Omits the prefix that most channels and providers share, which hides the rest in narrow columns.
+pub(super) fn short_name(name: &str) -> &str {
     name.strip_prefix("Microsoft-Windows-").unwrap_or(name)
 }
 
@@ -160,6 +174,36 @@ pub(super) fn plus_minus(minutes: u64) -> String {
 
 pub(super) fn nearby(minutes: u64) -> String {
     format!("{NEARBY} ({})", plus_minus(minutes))
+}
+
+pub(super) fn total(count: u64, partial: bool) -> String {
+    let label = if count == 1 { "evento" } else { "eventos" };
+    let least = if partial { "≥ " } else { "" };
+    format!("{least}{} {label}", number(count))
+}
+
+/// Interval of the timeline with its events by severity.
+pub(super) fn interval(start: EventTime, end: EventTime, counts: [u64; 3]) -> String {
+    let [errors, warnings, others] = counts.map(number);
+    format!(
+        "{start} – {end}\n{errors} errores · {warnings} advertencias · {others} restantes\nPulsa o arrastra para ver este intervalo"
+    )
+}
+
+pub(super) fn live_received(count: u64) -> String {
+    format!("{LIVE} · {} recibidos", number(count))
+}
+
+pub(super) fn live_paused(count: usize) -> String {
+    format!("{PAUSED} · {} en espera", number(count as u64))
+}
+
+pub(super) fn unseen(count: usize) -> String {
+    format!("Ver {count} {}", plural(count, "nuevo", "nuevos"))
+}
+
+pub(super) fn unsubscribed(count: usize) -> String {
+    format!("{} sin directo", channel_count(count))
 }
 
 pub(super) fn search_coverage(searched: usize, total: usize) -> String {
