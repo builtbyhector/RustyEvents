@@ -20,7 +20,7 @@ Se verificó que el ejecutor y ambos visores tenían la misma cuenta e integrida
 
 ### Estado de la campaña original
 
-El 29 de diciembre de 2026 se compiló el commit `85b92a3` en release con `cargo build --release --locked`. Se comprobó el usuario, el nivel de integridad y el estado de elevación de cada proceso. Los dos visores se ejecutaron con la misma cuenta. WinTrace recibió integridad media (`S-1-16-8192`, sin elevación) y `mmc.exe eventvwr.msc` recibió integridad alta (`S-1-16-12288`, elevado). La diferencia impidió iniciar la serie pareada. La automatización de escritorio tampoco tuvo acceso al árbol interno de MMC en esas condiciones. WinTrace desactiva los índices cuando se ejecuta elevado, de modo que la serie de búsqueda indexada necesita una sesión en la que ambos visores puedan abrirse con un token estándar. [Control de integridad de Windows](https://learn.microsoft.com/en-us/windows/win32/secauthz/mandatory-integrity-control) · [Restricciones de entrada entre procesos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)
+El 29 de diciembre de 2026 se compiló el commit `04ccb06` en release con `cargo build --release --locked`. Se comprobó el usuario, el nivel de integridad y el estado de elevación de cada proceso. Los dos visores se ejecutaron con la misma cuenta. WinTrace recibió integridad media (`S-1-16-8192`, sin elevación) y `mmc.exe eventvwr.msc` recibió integridad alta (`S-1-16-12288`, elevado). La diferencia impidió iniciar la serie pareada. La automatización de escritorio tampoco tuvo acceso al árbol interno de MMC en esas condiciones. WinTrace desactiva los índices cuando se ejecuta elevado, de modo que la serie de búsqueda indexada necesita una sesión en la que ambos visores puedan abrirse con un token estándar. [Control de integridad de Windows](https://learn.microsoft.com/en-us/windows/win32/secauthz/mandatory-integrity-control) · [Restricciones de entrada entre procesos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)
 
 | Prueba solicitada | Criterio de fin | Resultado comparativo |
 |---|---|---|
@@ -130,9 +130,9 @@ Con `WINTRACE_DEBUG=1`, el visor registra el tiempo desde la entrada en `main` h
 
 ## Resultados de 0.1.0-rc.1
 
-Sesión del 29 de diciembre de 2026 en el mismo equipo. Cada fila compara la versión `37415c9` con la candidata, alternando los ejecutables.
+Sesión del 29 de diciembre de 2026 en el mismo equipo. Cada fila compara la versión `c38c73b` con la candidata, alternando los ejecutables.
 
-| Operación | `37415c9` | 0.1.0-rc.1 |
+| Operación | `c38c73b` | 0.1.0-rc.1 |
 |---|---:|---:|
 | 512 resúmenes de System, n = 30 | 10,46 ms (8,62–14,81) | 10,22 ms (8,32–14,14) |
 | Última página de System, n = 30 | 3,27 ms (2,26–4,29) | 2,63 ms (2,34–4,50) |
@@ -181,7 +181,7 @@ No hubo fallos que corregir. La prueba dura 42 s y no cubre un registro que se l
 
 ## Resultados con varios canales y eventos en directo
 
-Sesión del 29 de diciembre de 2026 en el mismo equipo. Cada fila compara la versión `005a04b` con la actual, alternando los ejecutables. Medianas y rangos de las repeticiones en caliente.
+Sesión del 29 de diciembre de 2026 en el mismo equipo. Cada fila compara la versión `1513ef5` con la actual, alternando los ejecutables. Medianas y rangos de las repeticiones en caliente.
 
 | Operación | Versión anterior | Versión actual |
 |---|---:|---:|
