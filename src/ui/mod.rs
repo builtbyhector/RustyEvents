@@ -1,37 +1,43 @@
 //! Native egui presentation. All event operations use the application service.
 
+mod clock;
 mod details;
 mod export;
+mod icons;
 mod indexes;
 mod live;
 mod options;
+mod shortcuts;
 mod sidebar;
 mod summary;
 mod table;
 mod text;
 mod theme;
 mod toolbar;
+mod tree;
 
 use std::{
     borrow::Cow,
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{Arc, mpsc::TryRecvError},
     time::{Duration, Instant},
 };
 
-use eframe::egui::{self, Frame, Key, Modifiers};
+use eframe::egui::{self, Frame, Modifiers};
 use wintrace::{
     analysis::Analysis,
     domain::{ErrorKind, EventDetail, EventFilter, EventSummary, EventTime, TraceError},
     eventlog::{self, PRIMARY_CHANNELS},
     indexer::IndexConfig,
     paging::{PagePosition, PageRequest},
-    service::{Catalog, EventService, OpenedFile, PageUpdate, Request},
+    service::{Catalog, ChannelInfo, EventService, OpenedFile, PageUpdate, Request, TaskName},
 };
 
-use details::DetailTab;
+use clock::Clock;
+use details::{DetailTab, Field};
 use export::Export;
+pub(crate) use icons::window as window_icon;
 use indexes::IndexPanel;
 use live::Live;
 pub(crate) use options::Preferences;
@@ -46,6 +52,8 @@ const SLOW_FRAME_SECONDS: f32 = 0.016;
 const NEARBY_MINUTES: [u64; 3] = [1, 5, 30];
 /// Previous views kept for the back button.
 const MAX_VIEWS: usize = 32;
+/// Providers whose task categories are remembered.
+const MAX_TASK_PROVIDERS: usize = 4096;
 
 enum PageState {
     Loading,
@@ -85,12 +93,15 @@ pub(super) struct WinTrace {
     export: Export,
     preferences: Preferences,
     preferences_path: PathBuf,
+    clock: Clock,
     /// Width of the buttons next to the search in the last frame.
     toolbar_width: f32,
 
     scope: Scope,
     inputs: FilterInputs,
     filters_open: bool,
+    /// The search takes the focus in the next frame.
+    focus_search: bool,
     invalid_input: Option<&'static str>,
     search_edited: Option<Instant>,
     /// The visible search ran while some of its indexes were being updated.
@@ -127,7 +138,12 @@ pub(super) struct WinTrace {
     anchor: Option<EventSummary>,
     detail_job: Option<Request<EventDetail>>,
     detail: Option<Result<EventDetail, TraceError>>,
+    /// Values of the XML of the detail.
+    fields: Vec<Field>,
     tab: DetailTab,
+    /// Names of the task categories, by provider and number.
+    tasks: HashMap<Box<str>, HashMap<u16, Option<String>>>,
+    tasks_job: Option<Request<Vec<TaskName>>>,
 }
 
 impl WinTrace {
@@ -138,7 +154,8 @@ impl WinTrace {
         preferences: Preferences,
     ) -> Result<Self, TraceError> {
         let ctx = cc.egui_ctx.clone();
-        theme::apply(&ctx);
+        theme::install(&ctx);
+        theme::choose(&ctx, preferences.theme);
         ctx.set_zoom_factor(preferences.zoom);
         preferences.apply_language();
         let preferences_path = Preferences::path(&config);
@@ -147,22 +164,33 @@ impl WinTrace {
             .scope
             .clone()
             .unwrap_or_else(|| Scope::Channels(vec![PRIMARY_CHANNELS[0].into()]));
+        let clock = Clock::new(preferences.utc);
         let mut app = Self {
             started: Some(started),
             catalog_job: None,
-            catalog: Catalog::default(),
+            // These can be opened even if the catalog fails or takes a while.
+            catalog: Catalog {
+                channels: PRIMARY_CHANNELS.map(ChannelInfo::unknown).into(),
+                complete: false,
+            },
             catalog_error: None,
-            sidebar: Sidebar::new(preferences.include_empty),
+            sidebar: Sidebar::new(
+                preferences.show_direct,
+                preferences.hide_empty,
+                preferences.expanded.clone(),
+            ),
             indexes: IndexPanel::default(),
             files: Vec::new(),
             files_job: None,
             export: Export::default(),
             preferences,
             preferences_path,
+            clock,
             toolbar_width: 460.0,
             scope,
             inputs: FilterInputs::default(),
             filters_open: false,
+            focus_search: false,
             invalid_input: None,
             search_edited: None,
             awaiting_index: false,
@@ -190,9 +218,13 @@ impl WinTrace {
             anchor: None,
             detail_job: None,
             detail: None,
-            tab: DetailTab::Message,
+            fields: Vec::new(),
+            tab: DetailTab::General,
+            tasks: HashMap::new(),
+            tasks_job: None,
             service,
         };
+        app.build_tree();
         app.run();
         app.catalog_job = Some(app.service.channels());
         Ok(app)
@@ -202,7 +234,7 @@ impl WinTrace {
         self.catalog
             .channels
             .iter()
-            .filter(|channel| channel.records.is_some_and(|records| records > 0))
+            .filter(|channel| channel.records().is_some_and(|records| records > 0))
             .map(|channel| &channel.name)
     }
 
@@ -215,14 +247,9 @@ impl WinTrace {
 
     fn scope_title(&self) -> Cow<'static, str> {
         match &self.scope {
-            Scope::All => text::all_channels(self.request.channels().count()).into(),
+            Scope::All => text::global_title(self.request.channels().count()).into(),
             Scope::Channels(channels) if channels.len() == 1 => {
-                let name = &channels[0];
-                if is_channel(name) {
-                    name.to_string().into()
-                } else {
-                    text::short_name(name).to_owned().into()
-                }
+                text::source_title(&channels[0]).into()
             }
             Scope::Channels(channels) => {
                 text::source_count(channels.len(), !channels.iter().all(is_channel)).into()
@@ -258,7 +285,7 @@ impl WinTrace {
 
     /// Starts the query that the scope and the filters describe.
     fn run(&mut self) {
-        match self.inputs.parse() {
+        match self.inputs.parse(&self.clock) {
             Ok(filter) => {
                 self.invalid_input = None;
                 self.request = PageRequest::first(self.scope_channels(), filter);
@@ -336,7 +363,21 @@ impl WinTrace {
         }
     }
 
+    /// Adopts the zone of the options, or a new one of Windows, without changing any query.
+    fn update_clock(&mut self) {
+        let clock = Clock::new(self.preferences.utc);
+        if clock.has_zone_of(&self.clock) {
+            return;
+        }
+        let views = self.views.iter_mut().map(|view| &mut view.inputs);
+        for inputs in views.chain([&mut self.inputs]) {
+            inputs.translate(&self.clock, &clock);
+        }
+        self.clock = clock;
+    }
+
     fn refresh(&mut self) {
+        self.update_clock();
         self.service.sync_indexes();
         self.catalog_job = Some(self.service.channels());
         self.run();
@@ -375,8 +416,13 @@ impl WinTrace {
             return;
         };
         let margin = minutes * TICKS_PER_MINUTE;
-        let edge =
-            |ticks| EventTime::from_filetime(ticks).map_or(String::new(), |time| time.to_string());
+        let edge = |ticks| {
+            EventTime::from_filetime(ticks).map_or(String::new(), |time| self.clock.input(time))
+        };
+        let (from, until) = (
+            edge(ticks.saturating_sub(margin)),
+            edge(ticks.saturating_add(margin)),
+        );
         self.push_view();
         // The events of a file can come from another computer.
         self.scope = if is_channel(&event.channel) {
@@ -386,8 +432,8 @@ impl WinTrace {
         };
         self.grouped = false;
         self.inputs = FilterInputs {
-            from: edge(ticks.saturating_sub(margin)),
-            until: edge(ticks.saturating_add(margin)),
+            from,
+            until,
             ..Default::default()
         };
         self.filters_open = true;
@@ -459,6 +505,10 @@ impl WinTrace {
             self.files.retain(|known| known.path != file.path);
             self.files.push(file);
         }
+        self.sidebar
+            .expanded
+            .insert(sidebar::Section::Files.key().into());
+        self.list_tree();
         if !scope.is_empty() {
             self.push_view();
             self.set_scope(Scope::Channels(scope));
@@ -467,9 +517,15 @@ impl WinTrace {
 
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_catalog();
+        self.poll_titles();
+        self.poll_tasks();
         self.poll_files();
         self.poll_export();
         if let Some(result) = poll_once(self.detail_job.as_ref()) {
+            self.fields = match &result {
+                Ok(EventDetail { xml: Ok(xml), .. }) => details::fields(xml),
+                _ => Vec::new(),
+            };
             self.detail = Some(result);
             self.detail_job = None;
         }
@@ -491,6 +547,8 @@ impl WinTrace {
             || self.catalog_job.is_some()
             || self.export.is_running()
             || self.files_job.is_some()
+            || self.tasks_job.is_some()
+            || self.is_waiting_for_titles()
         {
             // Also detects an unexpectedly disconnected worker with no output to wake the UI.
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -511,7 +569,7 @@ impl WinTrace {
                 if catalog.complete || !self.catalog.complete {
                     let first = catalog.complete && !self.catalog.complete;
                     self.catalog = catalog;
-                    self.filter_catalog();
+                    self.build_tree();
                     if first && self.scope == Scope::All {
                         self.run();
                     }
@@ -599,28 +657,31 @@ impl eframe::App for WinTrace {
                 "first events ready to paint"
             );
         }
-        if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::F5)) {
-            self.refresh();
+        theme::follow(ctx);
+        // The user can come back from changing the time zone of Windows.
+        if ctx.input(|input| input.events.contains(&egui::Event::WindowFocused(true))) {
+            self.update_clock();
         }
+        self.shortcuts(ctx);
         self.title_bar(ctx);
         self.channels_panel(ctx);
         self.index_panel(ctx);
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(theme::BASE)
+                    .fill(theme::base())
                     .inner_margin(egui::Margin::same(10)),
             )
             .show(ctx, |ui| {
                 let details = egui::TopBottomPanel::bottom("details")
-                    .min_height(40.0)
-                    .max_height((ui.available_height() * 0.6).max(40.0))
+                    .min_height(80.0)
+                    .max_height((ui.available_height() * 0.7).max(80.0))
                     .default_height(self.preferences.details)
                     .resizable(true)
                     .frame(
                         Frame::new()
-                            .fill(theme::PANEL)
-                            .inner_margin(egui::Margin::same(8)),
+                            .fill(theme::panel())
+                            .inner_margin(egui::Margin::symmetric(10, 8)),
                     )
                     .show_inside(ui, |ui| self.details(ui));
                 self.preferences.details = details.response.rect.height();

@@ -1,9 +1,32 @@
 //! Virtualized table of events.
 
-use eframe::egui::{self, Key, Modifiers, ScrollArea, Ui};
-use wintrace::domain::ErrorKind;
+use std::borrow::Cow;
 
-use super::{NEARBY_MINUTES, PageState, WinTrace, text, theme};
+use eframe::egui::{self, Key, Modifiers, Rect, ScrollArea, Ui, vec2};
+use wintrace::{
+    domain::{ErrorKind, EventSummary},
+    service::TaskName,
+};
+
+use super::{
+    MAX_TASK_PROVIDERS, PageState, WinTrace,
+    icons::{self, Icon},
+    poll_once, text, theme,
+};
+
+/// Width of the icon and of the name of the level.
+pub(super) const ICON: f32 = 24.0;
+pub(super) const LEVEL: f32 = 106.0;
+
+pub(super) fn level_icon(ui: &Ui, row: Rect, level: Option<u8>) {
+    let area = Rect::from_min_size(row.min + vec2(3.0, 0.0), vec2(ICON, row.height()));
+    icons::paint(
+        ui.painter(),
+        area,
+        Icon::level(level),
+        theme::level_color(level),
+    );
+}
 
 impl WinTrace {
     pub(super) fn table(&mut self, ui: &mut Ui) {
@@ -16,22 +39,32 @@ impl WinTrace {
         } else {
             0.0
         };
-        // A narrow window leaves the record number to the details.
-        let record = if full - channel < 500.0 { 0.0 } else { 74.0 };
-        let provider = (full - 310.0 - record - channel).max(80.0);
-        let widths = [104.0, 142.0, channel, provider, 64.0, record];
+        // A narrow window leaves the record number, and then the category, to the details.
+        let rest = full - channel;
+        let record = if rest < 900.0 { 0.0 } else { 80.0 };
+        let category = if rest < 560.0 {
+            0.0
+        } else {
+            (rest * 0.2).clamp(130.0, 220.0)
+        };
+        let provider = (rest - ICON - LEVEL - 146.0 - 60.0 - category - record).max(80.0);
+        let widths = [
+            ICON, LEVEL, 146.0, channel, provider, 60.0, category, record,
+        ];
         let titles = [
+            "",
             text::severity(),
-            text::utc(),
-            if channel > 0.0 { text::channel() } else { "" },
+            &text::date_time(self.clock.is_local()),
+            text::channel(),
             text::provider(),
             text::event_id(),
-            text::record(),
+            text::task(),
+            text::record_short(),
         ];
         let cells: Vec<_> = titles
             .into_iter()
             .zip(widths)
-            .map(|(title, width)| (title, theme::MUTED, width))
+            .map(|(title, width)| (title, theme::muted(), width))
             .collect();
         theme::header(ui, &cells);
         if self.rows.is_empty() {
@@ -39,8 +72,10 @@ impl WinTrace {
         }
 
         let mut chosen = None;
-        let mut narrowed = false;
+        let mut narrowed = None;
         let mut nearby = None;
+        let mut export = None;
+        let mut unnamed = Vec::new();
         let mut area = ScrollArea::vertical()
             .id_salt(("events", self.scroll_revision))
             .auto_shrink([false, false]);
@@ -55,16 +90,23 @@ impl WinTrace {
                 } else {
                     self.is_marked(event)
                 };
-                let time = event
-                    .time
-                    .map_or_else(|| text::MISSING.into(), |time| time.to_string());
+                let shown = event.time.map(|time| self.clock.show(time));
+                let time = shown.as_ref().map_or(text::MISSING, |shown| &shown.text);
                 let level = text::level(event.level);
                 let event_id = event.event_id.to_string();
                 let record = event.record_id.to_string();
+                let task = self.task_name(event).into_owned();
+                if category > 0.0 && self.is_task_unknown(event) {
+                    unnamed.push(event.clone());
+                }
                 let texts = [
-                    (level.as_str(), theme::level_color(event.level)),
-                    (&time, theme::INK),
-                    (text::short_name(&event.channel), theme::MUTED),
+                    ("", theme::ink()),
+                    (level.as_str(), theme::ink()),
+                    (time, theme::ink()),
+                    (
+                        text::log_name(text::short_name(&event.channel)),
+                        theme::muted(),
+                    ),
                     (
                         // The common prefix would hide the rest of the name.
                         if provider < 260.0 {
@@ -72,67 +114,142 @@ impl WinTrace {
                         } else {
                             &event.provider
                         },
-                        theme::INK,
+                        theme::ink(),
                     ),
-                    (&event_id, theme::INK),
-                    (&record, theme::MUTED),
+                    (&event_id, theme::ink()),
+                    (&task, theme::ink()),
+                    (&record, theme::muted()),
                 ];
-                let mut cells = [("", theme::INK, 0.0); 6];
+                let mut cells = [("", theme::ink(), 0.0); 8];
                 for (cell, ((text, color), width)) in
                     cells.iter_mut().zip(texts.into_iter().zip(widths))
                 {
                     *cell = (text, color, width);
                 }
                 let response = theme::row(ui, index, active, &cells);
+                level_icon(ui, response.rect, event.level);
                 if self.live.as_ref().is_some_and(|live| live.is_recent(event)) {
                     let mark = egui::vec2(3.0, response.rect.height());
                     let mark = egui::Rect::from_min_size(response.rect.min, mark);
-                    ui.painter().rect_filled(mark, 0.0, theme::ACCENT);
+                    ui.painter().rect_filled(mark, 0.0, theme::accent());
                 }
                 if response.clicked() {
                     chosen = Some((index, ui.input(|input| input.modifiers)));
                 }
+                if response.secondary_clicked() && !active {
+                    chosen = Some((index, Modifiers::NONE));
+                }
                 response.context_menu(|ui| {
-                    let inputs = &mut self.inputs;
+                    if ui.button(text::copy_row()).clicked() {
+                        let values = [
+                            &*level,
+                            time,
+                            &event.channel,
+                            &event.provider,
+                            &event_id,
+                            &task,
+                            &record,
+                        ];
+                        ui.ctx().copy_text(values.join("\t"));
+                        ui.close();
+                    }
+                    ui.separator();
+                    let mut inputs = self.inputs.clone();
+                    let mut changed = false;
                     if ui.button(text::filter_id()).clicked() {
                         inputs.event_id = event_id;
-                        narrowed = true;
+                        changed = true;
                     }
                     if ui.button(text::filter_provider()).clicked() {
                         inputs.provider = event.provider.to_string();
-                        narrowed = true;
+                        changed = true;
                     }
                     if ui.button(text::filter_this_level()).clicked() {
                         inputs.level = event.level;
-                        narrowed = true;
+                        changed = true;
                     }
                     if ui.button(text::filter_computer()).clicked() {
                         inputs.computer = event.computer.to_string();
-                        narrowed = true;
+                        changed = true;
                     }
                     ui.separator();
-                    for minutes in NEARBY_MINUTES {
-                        let button = egui::Button::new(text::nearby(minutes));
-                        if ui.add_enabled(event.time.is_some(), button).clicked() {
-                            nearby = Some((event.clone(), minutes));
-                        }
+                    nearby = self
+                        .nearby_menu(ui, Some(event))
+                        .map(|minutes| (event.clone(), minutes));
+                    ui.separator();
+                    export = self.export_selection_menu(ui);
+                    if changed {
+                        narrowed = Some(inputs);
                     }
-                    if narrowed || nearby.is_some() {
+                    if changed || nearby.is_some() {
                         ui.close();
                     }
                 });
             }
         });
+        self.request_tasks(unnamed);
         self.scroll_offset = output.state.offset.y;
         self.viewport_height = output.inner_rect.height();
         if let Some((index, modifiers)) = chosen {
             self.choose(index, modifiers);
         }
-        if narrowed {
+        if let Some(format) = export {
+            self.export_selection(format);
+        }
+        if let Some(inputs) = narrowed {
+            self.inputs = inputs;
             self.filters_open = true;
             self.apply_filters();
         } else if let Some((event, minutes)) = nearby {
             self.show_nearby(event, minutes);
+        }
+    }
+
+    /// Name of the task category, or its number until it is known.
+    pub(super) fn task_name(&self, event: &EventSummary) -> Cow<'_, str> {
+        match self
+            .tasks
+            .get(&event.provider)
+            .and_then(|names| names.get(&event.task))
+        {
+            Some(Some(name)) => name.into(),
+            _ => text::task_number(event.task).into(),
+        }
+    }
+
+    fn is_task_unknown(&self, event: &EventSummary) -> bool {
+        event.task != 0
+            && !self
+                .tasks
+                .get(&event.provider)
+                .is_some_and(|names| names.contains_key(&event.task))
+    }
+
+    /// Resolves the categories of the visible rows, once for each different one.
+    fn request_tasks(&mut self, mut events: Vec<EventSummary>) {
+        if events.is_empty() || self.tasks_job.is_some() {
+            return;
+        }
+        events.sort_unstable_by(|a, b| (&a.provider, a.task).cmp(&(&b.provider, b.task)));
+        events.dedup_by(|a, b| a.provider == b.provider && a.task == b.task);
+        self.tasks_job = Some(self.service.task_names(events));
+    }
+
+    pub(super) fn poll_tasks(&mut self) {
+        let Some(result) = poll_once(self.tasks_job.as_ref()) else {
+            return;
+        };
+        self.tasks_job = None;
+        for TaskName {
+            provider,
+            task,
+            name,
+        } in result.into_iter().flatten()
+        {
+            if self.tasks.len() == MAX_TASK_PROVIDERS {
+                self.tasks.clear();
+            }
+            self.tasks.entry(provider).or_default().insert(task, name);
         }
     }
 
@@ -146,7 +263,7 @@ impl WinTrace {
         ui.label(message);
         if message == text::index_needed() {
             ui.add_space(4.0);
-            ui.colored_label(theme::MUTED, text::index_scope());
+            ui.colored_label(theme::muted(), text::index_scope());
         }
     }
 
@@ -155,9 +272,21 @@ impl WinTrace {
         if ctx.memory(|memory| memory.focused().is_some()) || self.rows.is_empty() {
             return;
         }
-        let step = ctx.input_mut(|input| {
-            i64::from(input.consume_key(Modifiers::NONE, Key::ArrowDown))
-                - i64::from(input.consume_key(Modifiers::NONE, Key::ArrowUp))
+        let page = (self.viewport_height / theme::ROW_HEIGHT) as i64;
+        let all = self.rows.len() as i64;
+        let step: i64 = ctx.input_mut(|input| {
+            [
+                (Key::ArrowDown, 1),
+                (Key::ArrowUp, -1),
+                (Key::PageDown, page),
+                (Key::PageUp, -page),
+                (Key::End, all),
+                (Key::Home, -all),
+            ]
+            .into_iter()
+            .filter(|(key, _)| input.consume_key(Modifiers::NONE, *key))
+            .map(|(_, step)| step)
+            .sum()
         });
         if step == 0 {
             return;

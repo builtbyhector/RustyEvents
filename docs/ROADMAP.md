@@ -3,6 +3,7 @@
 ## Cimientos
 
 - Consulta local de uno, varios o todos los canales Windows con permisos existentes.
+- Árbol completo de registros, con el estado de cada uno, y tema claro y oscuro.
 - Eventos en directo, agrupación, línea temporal y eventos cercanos.
 - Paginación en ambas direcciones, virtualización de listas y filtros por ID, nivel, proveedor, equipo y fechas.
 - Detalle diferido con mensaje localizado por Windows y XML original.
@@ -24,7 +25,7 @@ Las funciones de esta versión están cerradas. Falta validar y preparar la publ
 
 - Validar versiones de Windows 10 y 11, equipos con controladores gráficos distintos y cuentas con acceso restringido.
 - Reducir el coste de los filtros nativos de baja selectividad, que recorren el canal completo.
-- Extender el soporte de canales Analytic y Debug y definir los estados visibles para canales deshabilitados.
+- Extender la lectura de canales Analytic y Debug.
 - Probar la interfaz con un lector de pantalla y completar el uso con teclado, por ejemplo el menú contextual.
 
 ## Búsqueda indexada

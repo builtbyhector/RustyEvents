@@ -63,7 +63,7 @@ impl WinTrace {
         }
         let loading = matches!(self.page_state, PageState::Loading);
         if loading && !self.request.channels().all(is_channel) {
-            ui.colored_label(theme::MUTED, text::file_search_hint());
+            ui.colored_label(theme::muted(), text::file_search_hint());
         }
         let coverage = self.coverage();
         if coverage.syncing == 0 && coverage.missing == 0 {
@@ -71,20 +71,21 @@ impl WinTrace {
         }
         let total = self.searched_channels().count();
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().button_padding.y = 1.0;
             if coverage.syncing > 0 {
                 ui.spinner();
                 ui.label(text::indexes_syncing(coverage.syncing));
             }
             if coverage.missing > 0 {
                 ui.colored_label(
-                    theme::WARNING,
+                    theme::warning(),
                     text::search_coverage(total - coverage.missing, total),
                 );
                 let channels = self.unindexed();
                 if !self.service.allows_indexes() {
-                    ui.colored_label(theme::MUTED, text::index_elevated());
+                    ui.colored_label(theme::muted(), text::index_elevated());
                 } else if channels.is_empty() {
-                    ui.colored_label(theme::MUTED, text::index_restricted());
+                    ui.colored_label(theme::muted(), text::index_restricted());
                 } else if ui
                     .button(text::enable_indexes(channels.len()))
                     .on_hover_text(text::index_scope())
@@ -124,10 +125,10 @@ impl WinTrace {
             .default_size([680.0, 380.0])
             .collapsible(false)
             .show(ctx, |ui| {
-                ui.colored_label(theme::MUTED, text::index_scope());
-                ui.colored_label(theme::MUTED, text::index_security());
+                ui.colored_label(theme::muted(), text::index_scope());
+                ui.colored_label(theme::muted(), text::index_security());
                 if !self.service.allows_indexes() {
-                    ui.colored_label(theme::WARNING, text::index_elevated());
+                    ui.colored_label(theme::warning(), text::index_elevated());
                 }
                 ui.add_space(6.0);
                 let bytes = statuses.iter().map(|status| status.bytes).sum();
@@ -147,7 +148,7 @@ impl WinTrace {
                         self.indexes.confirm_removal = ui.button(text::remove_all()).clicked();
                     } else {
                         let confirm = egui::RichText::new(text::confirm_remove_all());
-                        remove_all = ui.button(confirm.color(theme::ERROR)).clicked();
+                        remove_all = ui.button(confirm.color(theme::error())).clicked();
                         if remove_all || ui.button(text::cancel()).clicked() {
                             self.indexes.confirm_removal = false;
                         }
@@ -171,7 +172,7 @@ impl WinTrace {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.horizontal(|ui| {
                     let titles = [text::channel(), text::state(), text::events(), text::size()];
-                    columns(titles.map(|title| (title, theme::MUTED)), ui)
+                    columns(titles.map(|title| (title, theme::muted())), ui)
                 });
                 ScrollArea::vertical()
                     .auto_shrink([false, false])
@@ -181,24 +182,27 @@ impl WinTrace {
                             ui.horizontal(|ui| {
                                 let (state, color, count) = match status.state {
                                     IndexState::Syncing(count) => {
-                                        (text::syncing().into(), theme::MUTED, Some(count))
+                                        (text::syncing().into(), theme::muted(), Some(count))
                                     }
                                     IndexState::Ready(count) => {
-                                        (text::up_to_date().into(), theme::ACCENT, Some(count))
+                                        (text::up_to_date().into(), theme::accent(), Some(count))
                                     }
                                     IndexState::Disabled => {
-                                        (text::paused().into(), theme::WARNING, None)
+                                        (text::paused().into(), theme::warning(), None)
                                     }
                                     IndexState::Failed(error) => {
-                                        (text::error(error), theme::ERROR, None)
+                                        (text::error(error), theme::error(), None)
                                     }
                                 };
                                 let count = count.map_or(text::MISSING.into(), text::number);
                                 let cells = [
-                                    (text::short_name(&status.channel), theme::INK),
+                                    (
+                                        text::log_name(text::short_name(&status.channel)),
+                                        theme::ink(),
+                                    ),
                                     (&state, color),
-                                    (&count, theme::INK),
-                                    (&text::bytes(status.bytes), theme::INK),
+                                    (&count, theme::ink()),
+                                    (&text::bytes(status.bytes), theme::ink()),
                                 ];
                                 columns(cells, ui).on_hover_text(match status.state {
                                     IndexState::Failed(_) => &state,

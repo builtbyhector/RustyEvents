@@ -21,14 +21,28 @@ domain: tipos compartidos por todos los módulos
 | `paging` | Páginas sobre uno o varios canales, mezcla cronológica y lectura en paralelo. No conoce el origen de los eventos. |
 | `analysis` | Total, niveles, grupos y línea temporal de todas las coincidencias, con límites propios. |
 | `export` | Escritura de CSV y JSON con el mensaje de cada evento, en un archivo provisional que sustituye al definitivo al terminar. |
-| `platform` | Diálogos de archivo de Windows e idioma del usuario. |
-| `service` | Trabajadores dedicados a catálogo, página, análisis, eventos en directo, detalle, apertura de archivos y exportación. Elige el índice o la consulta nativa, publicación de lotes, cancelación por solicitud y diagnósticos de operación. |
-| `ui` | Estado visual y controles egui, con un módulo por zona de la ventana. Mantiene una página y un detalle, virtualiza filas y concentra las cadenas visibles en `ui/text.rs`, con ambos idiomas en cada entrada. `ui/options.rs` guarda las preferencias. |
+| `platform` | Diálogos de archivo de Windows, idioma y zona horaria del usuario. |
+| `service` | Trabajadores dedicados a catálogo, títulos de proveedores, categorías de tareas, página, análisis, eventos en directo, detalle, apertura de archivos y exportación. Elige el índice o la consulta nativa, publicación de lotes, cancelación por solicitud y diagnósticos de operación. |
+| `ui` | Estado visual y controles egui, con un módulo por zona de la ventana. Mantiene una página y un detalle, virtualiza filas y concentra las cadenas visibles en `ui/text.rs`, con ambos idiomas en cada entrada. `ui/tree.rs` construye la jerarquía de registros, `ui/clock.rs` traduce las fechas entre UTC y la zona elegida, `ui/theme.rs` define los dos temas y `ui/options.rs` guarda las preferencias. |
 | `indexer` | Hilo que crea, actualiza y elimina los índices activados, con progreso y cancelación por canal. |
 | `access` | Permisos Win32 del directorio de índices y detección de un proceso elevado. |
 | `storage` | Índice FTS5 persistente de un canal, con escrituras transaccionales, límites y lecturas con el mismo orden que la consulta nativa. También aplica una búsqueda de texto a eventos que no están indexados. |
 
 Las funciones públicas tienen contratos en Rustdoc. `enumerate_channels` incluye canales declarados por Windows cuyo contenido puede estar restringido. `read_page` entrega lotes en orden de consulta y devuelve las posiciones de navegación al completar la operación. `with_event` verifica los metadatos de selección y presta un `EventView` dentro de un callback síncrono. El XML preserva las propiedades completas del evento y se puede consultar si falta el mensaje.
+
+## Árbol de registros
+
+`EvtOpenChannelEnum` entrega todos los canales registrados, sin una lista propia ni un límite. El catálogo se publica en dos pasos: primero el tipo, el estado y el proveedor propietario de cada canal, y después su número de registros o el motivo por el que no se puede leer. Así el árbol aparece completo antes de abrir ningún registro.
+
+`ui/tree.rs` deduce las carpetas del nombre del proveedor propietario, `Empresa-Producto-Componente`, y no del nombre del canal. Los títulos que los proveedores muestran se piden en segundo plano la primera vez que hacen falta. Un canal sin proveedor o con un nombre que no sigue el patrón queda en el nivel superior, de modo que ninguno se pierde. Una prueba construye el árbol con los canales del equipo, abre todas las carpetas y comprueba que cada canal aparece exactamente una vez.
+
+La interfaz recalcula la lista de filas visibles solo cuando cambia algo y dibuja únicamente las que caben en el panel. Los registros ocultos se cuentan en el pie. Ninguna operación modifica la configuración de un canal.
+
+## Fechas
+
+`EventTime` guarda siempre UTC. La lectura, la mezcla, el índice, el análisis, los eventos cercanos y las exportaciones solo usan ese valor. `ui/clock.rs` es el único lugar que conoce la zona elegida: convierte al mostrar una fecha y al leer un filtro, cuyo resultado vuelve a ser UTC. Las fechas ya convertidas se conservan como texto, hasta 4096, de modo que pintar un fotograma no repite la conversión.
+
+Un filtro con una hora repetida abarca sus dos pasadas, y uno con una hora que no existe empieza o acaba en el momento del cambio. Los filtros que genera la interfaz, por ejemplo al pulsar la línea temporal, añaden el desfase si la hora es ambigua. La zona de Windows se vuelve a leer cuando la ventana recupera el foco y al actualizar.
 
 ## Paginación y concurrencia
 

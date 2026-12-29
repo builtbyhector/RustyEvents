@@ -13,7 +13,9 @@ use std::{
 
 use crate::{
     analysis::{self, Analysis},
-    domain::{Cancellation, ErrorKind, EventDetail, EventFilter, EventSummary, TraceError},
+    domain::{
+        Cancellation, ChannelKind, ErrorKind, EventDetail, EventFilter, EventSummary, TraceError,
+    },
     eventlog::{self, Signal},
     export::{EXPORT_BATCH, ExportFormat, Exporter},
     indexer::{IndexConfig, IndexCoverage, IndexState, IndexStatus, Indexer},
@@ -55,20 +57,53 @@ impl<T> Drop for Request<T> {
 pub struct ChannelInfo {
     /// Name used in queries.
     pub name: Arc<str>,
-    /// Records it holds, or `None` if the current permissions do not reveal it.
-    pub records: Option<u64>,
-    /// It can be read and admits a subscription to its new events.
-    pub subscribable: bool,
+    /// Provider that declares it. Empty for the classic logs.
+    pub publisher: Arc<str>,
+    /// Purpose of the channel, or `None` if Windows does not reveal it.
+    pub kind: Option<ChannelKind>,
+    /// Windows writes events to it, as far as is known.
+    pub enabled: bool,
+    /// Records it holds, or the reason why they cannot be counted. `None` while unknown.
+    pub extent: Option<Result<u64, TraceError>>,
     /// Its text can be indexed without exposing it to more readers.
     pub indexable: bool,
+}
+
+impl ChannelInfo {
+    /// Describes a channel of which only the name is known.
+    pub fn unknown(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            publisher: "".into(),
+            kind: None,
+            enabled: true,
+            extent: None,
+            indexable: false,
+        }
+    }
+
+    /// Records it holds, if the current permissions reveal them.
+    pub fn records(&self) -> Option<u64> {
+        self.extent.and_then(Result::ok)
+    }
+
+    /// It can be read and admits a subscription to its new events.
+    pub fn subscribable(&self) -> bool {
+        self.records().is_some() && self.enabled && !self.is_direct()
+    }
+
+    /// It is an analytic or debug channel, which Windows writes to a trace file.
+    pub fn is_direct(&self) -> bool {
+        self.kind.is_some_and(ChannelKind::is_direct)
+    }
 }
 
 /// The local channels in alphabetical order.
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
-    /// Every declared channel.
+    /// Every declared channel, whatever its state.
     pub channels: Vec<ChannelInfo>,
-    /// The other properties have been requested for all of them.
+    /// The number of records has been requested for all of them.
     pub complete: bool,
 }
 
@@ -78,6 +113,19 @@ pub enum LiveUpdate {
     Started(Vec<(Arc<str>, TraceError)>),
     /// New events, oldest first within each channel.
     Events(Vec<EventSummary>),
+}
+
+/// Provider and the title that it shows in the requested language, if it has one.
+pub type ProviderTitle = (Arc<str>, Option<String>);
+
+/// Name of a task category, or `None` if its provider does not declare one.
+pub struct TaskName {
+    /// Provider that defines the category.
+    pub provider: Box<str>,
+    /// Number of the category within the provider.
+    pub task: u16,
+    /// Name in the language of Windows.
+    pub name: Option<String>,
 }
 
 /// Outcome of choosing EVTX files.
@@ -132,6 +180,8 @@ pub struct EventService {
     live: Worker,
     files: Worker,
     exports: Worker,
+    titles: Worker,
+    tasks: Worker,
     indexer: Indexer,
 }
 
@@ -152,6 +202,8 @@ impl EventService {
             live: Worker::new("wintrace-live", wake.clone())?,
             files: Worker::new("wintrace-files", wake.clone())?,
             exports: Worker::new("wintrace-export", wake.clone())?,
+            titles: Worker::new("wintrace-titles", wake.clone())?,
+            tasks: Worker::new("wintrace-tasks", wake.clone())?,
             indexer: Indexer::new(config, wake)?,
         })
     }
@@ -303,35 +355,76 @@ impl EventService {
         self.indexer.sync();
     }
 
-    /// Requests the local channel catalog: first the names, then the number of records.
+    /// Requests the local channel catalog: first the declarations, then the number of records.
     pub fn channels(&self) -> Request<Catalog> {
         let indexing = self.allows_indexes();
         self.catalog.submit(move |cancel, send| {
+            let mut channels = Vec::new();
+            for name in eventlog::enumerate_channels(cancel)? {
+                cancel.check()?;
+                // A channel without a readable declaration is still listed.
+                let properties = eventlog::channel_properties(&name).ok();
+                channels.push(ChannelInfo {
+                    name: name.into(),
+                    kind: properties.as_ref().map(|properties| properties.kind),
+                    enabled: properties.as_ref().is_none_or(|it| it.enabled),
+                    indexable: indexing && properties.as_ref().is_some_and(|it| it.indexable),
+                    publisher: properties.map_or("".into(), |it| it.publisher.into()),
+                    extent: None,
+                });
+            }
             let mut catalog = Catalog {
-                channels: eventlog::enumerate_channels(cancel)?
-                    .into_iter()
-                    .map(|name| ChannelInfo {
-                        name: name.into(),
-                        records: None,
-                        subscribable: false,
-                        indexable: false,
-                    })
-                    .collect(),
+                channels,
                 complete: false,
             };
             send(catalog.clone())?;
             for channel in &mut catalog.channels {
                 cancel.check()?;
-                let extent = eventlog::extent(&channel.name).ok();
-                channel.records = extent.map(|(records, _)| records);
-                if extent.is_some() {
-                    channel.subscribable = eventlog::is_recorded(&channel.name).unwrap_or(false);
-                    channel.indexable =
-                        indexing && eventlog::allows_index(&channel.name).unwrap_or(false);
-                }
+                let extent = eventlog::extent(&channel.name).map(|(records, _)| records);
+                channel.indexable &= extent.is_ok();
+                channel.extent = Some(extent);
             }
             catalog.complete = true;
             send(catalog)
+        })
+    }
+
+    /// Requests the names that some providers declare for display.
+    ///
+    /// `language` is a Windows language identifier, or zero for the one of the user.
+    pub fn publisher_titles(
+        &self,
+        publishers: Vec<Arc<str>>,
+        language: u32,
+    ) -> Request<Vec<ProviderTitle>> {
+        self.titles.submit(move |cancel, send| {
+            let mut titles = Vec::with_capacity(publishers.len());
+            for publisher in publishers {
+                cancel.check()?;
+                // A provider without readable resources keeps its registered name.
+                let title = eventlog::publisher_title(&publisher, language)
+                    .ok()
+                    .flatten();
+                titles.push((publisher, title));
+            }
+            send(titles)
+        })
+    }
+
+    /// Requests the name of the task category of each event.
+    pub fn task_names(&self, events: Vec<EventSummary>) -> Request<Vec<TaskName>> {
+        self.tasks.submit(move |cancel, send| {
+            let mut names = Vec::with_capacity(events.len());
+            for event in events {
+                cancel.check()?;
+                let name = eventlog::with_event(&event, cancel, |view| view.task());
+                names.push(TaskName {
+                    name: name.and_then(|name| name).ok(),
+                    provider: event.provider,
+                    task: event.task,
+                });
+            }
+            send(names)
         })
     }
 

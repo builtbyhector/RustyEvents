@@ -21,7 +21,8 @@ fn main() -> eframe::Result {
     let preferences = ui::Preferences::load(&ui::Preferences::path(&config));
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size(preferences.window.unwrap_or([1120.0, 730.0]))
+            .with_inner_size(preferences.window.unwrap_or([1280.0, 800.0]))
+            .with_icon(ui::window_icon())
             .with_maximized(preferences.maximized)
             .with_min_inner_size([760.0, 480.0]),
         ..Default::default()

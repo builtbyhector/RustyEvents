@@ -11,7 +11,8 @@ pub(crate) use native::Signal;
 
 use crate::{
     domain::{
-        Cancellation, ErrorKind, EventFilter, EventSummary, EventTime, IndexDocument, TraceError,
+        Cancellation, ChannelKind, ErrorKind, EventFilter, EventSummary, EventTime, IndexDocument,
+        TraceError,
     },
     paging::{self, BATCH_SIZE, PageEdges, PageRequest, Publish, Source},
 };
@@ -441,9 +442,36 @@ pub fn read_new(
     }
 }
 
-/// Reports whether the channel is enabled and admits subscriptions.
-pub(crate) fn is_recorded(channel: &str) -> Result<bool, TraceError> {
-    native::channel_config(channel).map(|config| config.recorded)
+/// What Windows declares about a channel, readable even if its events are not.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChannelProperties {
+    /// Purpose of the channel, which decides how it is stored.
+    pub kind: ChannelKind,
+    /// Windows writes events to it.
+    pub enabled: bool,
+    /// Provider that declares the channel. Empty for the classic logs.
+    pub publisher: String,
+    /// Its text can be indexed without exposing it to more readers.
+    pub indexable: bool,
+}
+
+/// Reads the declaration of a channel. It never changes the configuration.
+pub fn channel_properties(channel: &str) -> Result<ChannelProperties, TraceError> {
+    let config = native::channel_config(channel)?;
+    Ok(ChannelProperties {
+        kind: config.kind,
+        enabled: config.enabled,
+        publisher: config.publisher,
+        indexable: may_index(channel) && grants_interactive_read(&config.access),
+    })
+}
+
+/// Returns the name that a provider declares for display, if it has one.
+///
+/// `language` is a Windows language identifier, or zero for the one of the user.
+/// Windows can answer in another language if it lacks the requested resources.
+pub fn publisher_title(publisher: &str, language: u32) -> Result<Option<String>, TraceError> {
+    native::publisher_title(publisher, language)
 }
 
 /// Returns the number of records in a channel and its oldest record number.
@@ -457,19 +485,21 @@ pub fn extent(channel: &str) -> Result<(u64, u64), TraceError> {
 /// The answer depends on the descriptor of the channel and not on the privileges
 /// of this process, so it is the same with and without elevation.
 pub fn allows_index(channel: &str) -> Result<bool, TraceError> {
-    // The permissions of a file can differ from those of the channel it came from.
-    if is_file(channel) {
+    if !may_index(channel) {
         return Ok(false);
     }
-    // Security stays excluded even if a policy has widened its descriptor.
-    if channel.eq_ignore_ascii_case("Security") {
-        return Ok(false);
-    }
-    match native::channel_config(channel) {
-        Ok(config) => Ok(grants_interactive_read(&config.access)),
+    match channel_properties(channel) {
+        Ok(properties) => Ok(properties.indexable),
         Err(error) if error.kind == ErrorKind::AccessDenied => Ok(false),
         Err(error) => Err(error),
     }
+}
+
+/// Excludes the sources that are never indexed, whatever their descriptor says.
+fn may_index(channel: &str) -> bool {
+    // The permissions of a file can differ from those of the channel it came from.
+    // Security stays excluded even if a policy has widened its descriptor.
+    !is_file(channel) && !channel.eq_ignore_ascii_case("Security")
 }
 
 /// Accepts only descriptors that are simple enough to be certain about.
@@ -567,6 +597,11 @@ impl EventView<'_> {
     /// Resolves the local or forwarded message using Windows publisher resources.
     pub fn message(&self) -> Result<String, TraceError> {
         native::Messages::new(&self.selected.channel).read(&self.event, &self.selected.provider)
+    }
+
+    /// Resolves the name of the task category, if the publisher declares it.
+    pub fn task(&self) -> Result<String, TraceError> {
+        native::Messages::new(&self.selected.channel).task(&self.event, &self.selected.provider)
     }
 
     /// Renders the complete event XML from the native event handle.

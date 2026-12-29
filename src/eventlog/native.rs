@@ -1,6 +1,8 @@
 //! Win32 ABI boundary. Handles and borrowed output buffers stay on their owner thread.
 
 #![allow(unsafe_code)]
+// The bindings keep the names that Windows gives to its constants.
+#![allow(non_upper_case_globals)]
 
 use std::{
     collections::HashMap,
@@ -24,7 +26,7 @@ use windows::{
 };
 
 use crate::{
-    domain::{Cancellation, ErrorKind, EventSummary, EventTime, TraceError},
+    domain::{Cancellation, ChannelKind, ErrorKind, EventSummary, EventTime, TraceError},
     paging::BATCH_SIZE,
 };
 
@@ -208,12 +210,14 @@ pub(super) fn extent(channel: &str) -> Result<(u64, u64), TraceError> {
     ))
 }
 
-/// Configuration of a channel that decides how it can be used.
+/// Configuration of a channel that decides how it can be used and where it is listed.
 pub(super) struct ChannelConfig {
     /// Access descriptor in SDDL form.
     pub(super) access: String,
-    /// Windows keeps a readable log that also admits subscriptions.
-    pub(super) recorded: bool,
+    pub(super) kind: ChannelKind,
+    pub(super) enabled: bool,
+    /// Provider that declares the channel. Empty for the classic logs.
+    pub(super) publisher: String,
 }
 
 pub(super) fn channel_config(channel: &str) -> Result<ChannelConfig, TraceError> {
@@ -223,53 +227,137 @@ pub(super) fn channel_config(channel: &str) -> Result<ChannelConfig, TraceError>
     let config = unsafe { EvtOpenChannelConfig(None, PCWSTR(name.as_ptr()), 0) }
         .map(Handle::new)
         .map_err(|error| failure("EvtOpenChannelConfig", error))?;
-    // Each call writes an aligned EVT_VARIANT followed by any string it points to.
-    let mut buffer = vec![0u64; 512];
-    let bytes = buffer.len() * size_of::<u64>();
-    let mut property = |id, kind: EVT_VARIANT_TYPE| {
-        let mut used = 0;
-        // SAFETY: the handle is live and the aligned allocation is writable for `bytes`.
+    let mut buffer = PropertyBuffer::new();
+    let mut property = |id| {
+        buffer.read(operation, |bytes, output, used| {
+            // SAFETY: the handle is live and `read` provides a writable output of `bytes`.
+            unsafe { EvtGetChannelConfigProperty(config.0, id, 0, bytes, Some(output), used) }
+        })
+    };
+    let (Property::Number(kind), Property::Flag(enabled), Property::Text(access)) = (
+        property(EvtChannelConfigType)?,
+        property(EvtChannelConfigEnabled)?,
+        property(EvtChannelConfigAccess)?,
+    ) else {
+        return Err(invalid(operation, "unexpected channel property type"));
+    };
+    let publisher = match property(EvtChannelConfigOwningPublisher)? {
+        Property::Text(publisher) => publisher,
+        _ => String::new(),
+    };
+    Ok(ChannelConfig {
+        access,
+        kind: match EVT_CHANNEL_TYPE(kind as i32) {
+            EvtChannelTypeAdmin => ChannelKind::Admin,
+            EvtChannelTypeOperational => ChannelKind::Operational,
+            EvtChannelTypeAnalytic => ChannelKind::Analytic,
+            EvtChannelTypeDebug => ChannelKind::Debug,
+            _ => return Err(invalid(operation, "unknown channel type")),
+        },
+        enabled,
+        publisher,
+    })
+}
+
+/// Returns the name that a provider declares for display, if it has one.
+pub(super) fn publisher_title(
+    publisher: &str,
+    language: u32,
+) -> Result<Option<String>, TraceError> {
+    let operation = "EvtGetPublisherMetadataProperty";
+    let metadata = open_publisher(publisher, None, language)?;
+    let id = PropertyBuffer::new().read(operation, |bytes, output, used| {
+        // SAFETY: the handle is live and `read` provides a writable output of `bytes`.
         unsafe {
-            EvtGetChannelConfigProperty(
-                config.0,
-                id,
+            EvtGetPublisherMetadataProperty(
+                metadata.0,
+                EvtPublisherMetadataPublisherMessageID,
                 0,
-                bytes as u32,
-                Some(buffer.as_mut_ptr().cast()),
-                &mut used,
+                bytes,
+                Some(output),
+                used,
             )
         }
-        .map_err(|error| failure(operation, error))?;
-        // SAFETY: the successful call initialized one variant at the start of the allocation.
-        let value = unsafe { buffer.as_ptr().cast::<EVT_VARIANT>().read() };
-        if value.Type == kind.0 as u32 {
-            Ok(value.Anonymous)
-        } else {
-            Err(invalid(operation, "unexpected channel property type"))
-        }
-    };
-    let kind = property(EvtChannelConfigType, EvtVarTypeUInt32)?;
-    let enabled = property(EvtChannelConfigEnabled, EvtVarTypeBoolean)?;
-    let access = property(EvtChannelConfigAccess, EvtVarTypeString)?;
-    // SAFETY: each member matches its checked tag. The string stays in the buffer,
-    // because no other property is read after it.
-    let (kind, enabled, string) = unsafe { (kind.UInt32Val, enabled.BooleanVal, access.StringVal) };
-    let offset = (string.0 as usize)
-        .checked_sub(buffer.as_ptr() as usize)
-        .filter(|offset| *offset < bytes && offset % 2 == 0)
-        .ok_or_else(|| invalid(operation, "channel property outside the output buffer"))?;
-    // SAFETY: the checked offset lies in the allocation, which bounds the length.
-    let words = unsafe {
-        slice::from_raw_parts(
-            buffer.as_ptr().cast::<u8>().add(offset).cast::<u16>(),
-            (bytes - offset) / size_of::<u16>(),
+    })?;
+    match id {
+        Property::Number(id) if id != u32::MAX => format_message(
+            Some(metadata.0),
+            None,
+            id,
+            EvtFormatMessageId,
+            &mut vec![0; 512],
         )
-    };
-    let direct = [EvtChannelTypeAnalytic.0, EvtChannelTypeDebug.0].contains(&(kind as i32));
-    Ok(ChannelConfig {
-        access: output_wide(words, operation)?,
-        recorded: enabled.as_bool() && !direct,
-    })
+        .map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// Decoded value of a configuration or metadata property.
+enum Property {
+    Null,
+    Number(u32),
+    Flag(bool),
+    Text(String),
+}
+
+/// Output for one `EVT_VARIANT` followed by any string that it points to.
+struct PropertyBuffer(Vec<u64>);
+
+impl PropertyBuffer {
+    fn new() -> Self {
+        Self(vec![0; 512])
+    }
+
+    fn read(
+        &mut self,
+        operation: &'static str,
+        call: impl Fn(u32, *mut EVT_VARIANT, &mut u32) -> windows::core::Result<()>,
+    ) -> Result<Property, TraceError> {
+        let mut used = 0;
+        loop {
+            let bytes = self.0.len() * size_of::<u64>();
+            match call(bytes as u32, self.0.as_mut_ptr().cast(), &mut used) {
+                Ok(()) => break,
+                Err(error)
+                    if matches_code(&error, ERROR_INSUFFICIENT_BUFFER)
+                        && (bytes + 1..=MAX_BUFFER_BYTES).contains(&(used as usize)) =>
+                {
+                    self.0.resize((used as usize).div_ceil(size_of::<u64>()), 0);
+                }
+                Err(error) => return Err(failure(operation, error)),
+            }
+        }
+        let buffer = &self.0;
+        let bytes = buffer.len() * size_of::<u64>();
+        // SAFETY: the successful call initialized one variant at the start of the aligned
+        // allocation, which is always larger than a variant.
+        let value = unsafe { buffer.as_ptr().cast::<EVT_VARIANT>().read() };
+        let kind = EVT_VARIANT_TYPE(value.Type as i32);
+        // SAFETY: each member is only read after checking its tag.
+        let text = unsafe {
+            match kind {
+                EvtVarTypeNull => return Ok(Property::Null),
+                EvtVarTypeUInt32 => return Ok(Property::Number(value.Anonymous.UInt32Val)),
+                EvtVarTypeBoolean => {
+                    return Ok(Property::Flag(value.Anonymous.BooleanVal.as_bool()));
+                }
+                EvtVarTypeString => value.Anonymous.StringVal,
+                _ => return Err(invalid(operation, "unexpected property type")),
+            }
+        };
+        let offset = (text.0 as usize)
+            .checked_sub(buffer.as_ptr() as usize)
+            .filter(|offset| *offset < bytes && offset % 2 == 0)
+            .ok_or_else(|| invalid(operation, "property outside the output buffer"))?;
+        // SAFETY: the checked offset lies in the allocation, which bounds the length.
+        let words = unsafe {
+            slice::from_raw_parts(
+                buffer.as_ptr().cast::<u8>().add(offset).cast::<u16>(),
+                (bytes - offset) / size_of::<u16>(),
+            )
+        };
+        output_wide(words, operation).map(Property::Text)
+    }
 }
 
 /// A manual-reset event that wakes the thread that waits for live events.
@@ -621,6 +709,7 @@ impl SystemProperties {
         let provider = property(EvtSystemProviderName, EvtVarTypeString)?
             .ok_or_else(|| invalid(operation, "missing event publisher"))?;
         let level = property(EvtSystemLevel, EvtVarTypeByte)?;
+        let task = property(EvtSystemTask, EvtVarTypeUInt16)?;
         let time = property(EvtSystemTimeCreated, EvtVarTypeFileTime)?;
         let computer = property(EvtSystemComputer, EvtVarTypeString)?
             .ok_or_else(|| invalid(operation, "missing event computer"))?;
@@ -628,12 +717,13 @@ impl SystemProperties {
         let channel = property(EvtSystemChannel, EvtVarTypeString)?;
 
         // SAFETY: each union member matches the exact checked scalar tag.
-        let (record_id, event_id, provider, level, time, computer, channel) = unsafe {
+        let (record_id, event_id, provider, level, task, time, computer, channel) = unsafe {
             (
                 record_id.UInt64Val,
                 event_id.UInt16Val,
                 provider.StringVal,
                 level.map(|v| v.ByteVal),
+                task.map(|v| v.UInt16Val),
                 time.map(|v| v.FileTimeVal),
                 computer.StringVal,
                 channel.map(|v| v.StringVal),
@@ -671,6 +761,7 @@ impl SystemProperties {
             event_id,
             provider: string(provider)?,
             level,
+            task: task.unwrap_or(0),
             time: time
                 .map(|ticks| {
                     EventTime::from_filetime(ticks)
@@ -699,17 +790,23 @@ impl Messages {
         }
     }
 
-    pub(super) fn read(&mut self, event: &Event<'_>, provider: &str) -> Result<String, TraceError> {
-        if !self.publishers.contains_key(provider) {
-            if self.publishers.len() == MAX_PUBLISHERS {
-                self.publishers.clear();
-            }
-            let publisher = open_publisher(provider, None).or_else(|error| match &self.file {
-                Some(file) => open_publisher(provider, Some(file)).map_err(|_| error),
-                None => Err(error),
-            });
-            self.publishers.insert(provider.into(), publisher);
+    /// Opens the metadata of a provider unless it is already known.
+    fn open(&mut self, provider: &str) {
+        if self.publishers.contains_key(provider) {
+            return;
         }
+        if self.publishers.len() == MAX_PUBLISHERS {
+            self.publishers.clear();
+        }
+        let publisher = open_publisher(provider, None, 0).or_else(|error| match &self.file {
+            Some(file) => open_publisher(provider, Some(file), 0).map_err(|_| error),
+            None => Err(error),
+        });
+        self.publishers.insert(provider.into(), publisher);
+    }
+
+    pub(super) fn read(&mut self, event: &Event<'_>, provider: &str) -> Result<String, TraceError> {
+        self.open(provider);
         let local = match &self.publishers[provider] {
             Ok(metadata) => event.format_message(Some(metadata.0), &mut self.buffer),
             Err(error) => Err(*error),
@@ -724,17 +821,27 @@ impl Messages {
             })
         })
     }
+
+    /// Resolves the name of the task category of an event.
+    pub(super) fn task(&mut self, event: &Event<'_>, provider: &str) -> Result<String, TraceError> {
+        self.open(provider);
+        match &self.publishers[provider] {
+            Ok(metadata) => event.format_task(metadata.0, &mut self.buffer),
+            Err(error) => Err(*error),
+        }
+    }
 }
 
-fn open_publisher(provider: &str, file: Option<&str>) -> Result<Handle, TraceError> {
+/// Zero selects the language of Windows.
+fn open_publisher(provider: &str, file: Option<&str>, language: u32) -> Result<Handle, TraceError> {
     let operation = "EvtOpenPublisherMetadata";
     let name = input_wide(provider, operation)?;
     let file = file.map(|file| input_wide(file, operation)).transpose()?;
     let file = file
         .as_ref()
         .map_or(PCWSTR::null(), |file| PCWSTR(file.as_ptr()));
-    // SAFETY: local session, live NUL-terminated strings, system locale, reserved flags.
-    unsafe { EvtOpenPublisherMetadata(None, PCWSTR(name.as_ptr()), file, 0, 0) }
+    // SAFETY: local session, live NUL-terminated strings, locale by value, reserved flags.
+    unsafe { EvtOpenPublisherMetadata(None, PCWSTR(name.as_ptr()), file, language, 0) }
         .map(Handle::new)
         .map_err(|error| failure(operation, error))
 }
@@ -783,37 +890,59 @@ impl Event<'_> {
         metadata: Option<EVT_HANDLE>,
         buffer: &mut Vec<u16>,
     ) -> Result<String, TraceError> {
-        let operation = "EvtFormatMessage";
-        loop {
-            let mut used = 0;
-            // SAFETY: the caller holds the event and any metadata for the whole call.
-            // The output slice is writable for its full length in UTF-16 units.
-            let result = unsafe {
-                EvtFormatMessage(
-                    metadata,
-                    Some(self.0),
-                    0,
-                    None,
-                    EvtFormatMessageEvent.0,
-                    Some(buffer.as_mut_slice()),
-                    &mut used,
-                )
-            };
-            match result {
-                Ok(()) => {
-                    return output_wide(
-                        returned_text(buffer, used as usize, operation)?,
-                        operation,
-                    );
-                }
-                Err(error)
-                    if matches_code(&error, ERROR_INSUFFICIENT_BUFFER)
-                        && used as usize > buffer.len() =>
-                {
-                    *buffer = wide_buffer(used as usize, operation)?;
-                }
-                Err(error) => return Err(failure(operation, error)),
+        format_message(metadata, Some(self.0), 0, EvtFormatMessageEvent, buffer)
+    }
+
+    /// Name of the task category, which needs the metadata of the publisher.
+    fn format_task(
+        &self,
+        metadata: EVT_HANDLE,
+        buffer: &mut Vec<u16>,
+    ) -> Result<String, TraceError> {
+        format_message(
+            Some(metadata),
+            Some(self.0),
+            0,
+            EvtFormatMessageTask,
+            buffer,
+        )
+    }
+}
+
+fn format_message(
+    metadata: Option<EVT_HANDLE>,
+    event: Option<EVT_HANDLE>,
+    id: u32,
+    kind: EVT_FORMAT_MESSAGE_FLAGS,
+    buffer: &mut Vec<u16>,
+) -> Result<String, TraceError> {
+    let operation = "EvtFormatMessage";
+    loop {
+        let mut used = 0;
+        // SAFETY: the caller holds the event and any metadata for the whole call.
+        // The output slice is writable for its full length in UTF-16 units.
+        let result = unsafe {
+            EvtFormatMessage(
+                metadata,
+                event,
+                id,
+                None,
+                kind.0,
+                Some(buffer.as_mut_slice()),
+                &mut used,
+            )
+        };
+        match result {
+            Ok(()) => {
+                return output_wide(returned_text(buffer, used as usize, operation)?, operation);
             }
+            Err(error)
+                if matches_code(&error, ERROR_INSUFFICIENT_BUFFER)
+                    && used as usize > buffer.len() =>
+            {
+                *buffer = wide_buffer(used as usize, operation)?;
+            }
+            Err(error) => return Err(failure(operation, error)),
         }
     }
 }

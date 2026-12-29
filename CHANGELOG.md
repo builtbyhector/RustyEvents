@@ -1,5 +1,19 @@
 # Historial de cambios
 
+## 0.1.0-rc.2 · Sin publicar
+
+- Interfaz rediseñada: barra de herramientas con iconos, árbol de registros, tabla y panel de detalle ajustable, con tema claro y oscuro.
+- Árbol con todos los registros del equipo en la jerarquía del Visor de eventos, incluidos los de otros fabricantes, los vacíos, los desactivados y los que no permiten el acceso, con su estado.
+- Registros analíticos y de depuración visibles a elección, búsqueda de registros por nombre o ruta y carpetas abiertas recordadas entre sesiones.
+- Un clic abre un registro. La selección múltiple se activa con su botón o con `Ctrl`.
+- Nombres de los registros en el idioma elegido, con el original siempre disponible.
+- Columna de categoría de la tarea.
+- Fechas en la hora local de Windows, con el horario de verano de cada año, o en UTC si se elige en Opciones. Los filtros usan la misma zona. Las exportaciones y el XML siguen en UTC.
+- Pestañas General, Detalles y XML. Detalles presenta todos los campos del evento sin leer el XML.
+- Menú Análisis con estadísticas, agrupación, correlación temporal e índices.
+- Atajos de teclado para las acciones principales y menús contextuales en el árbol y la tabla.
+- Los índices creados con una versión anterior se reconstruyen una vez, al abrir la aplicación.
+
 ## 0.1.0-rc.1 · Sin publicar
 
 - Archivos EVTX locales con los mismos filtros, agrupación y detalles que un canal.

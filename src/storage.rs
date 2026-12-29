@@ -16,7 +16,7 @@ use crate::{
     paging::{BATCH_SIZE, Publish},
 };
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 const PAGE_BYTES: u64 = 4096;
 /// SQLite instructions between cancellation checks.
 const PROGRESS_STEPS: i32 = 1000;
@@ -27,17 +27,18 @@ const SCHEMA: &str = "
     CREATE TABLE names(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
     CREATE TABLE events(
         id INTEGER PRIMARY KEY, event_id INTEGER NOT NULL, level INTEGER, time INTEGER,
-        provider INTEGER NOT NULL, computer INTEGER NOT NULL);
+        provider INTEGER NOT NULL, computer INTEGER NOT NULL, task INTEGER NOT NULL);
     CREATE VIRTUAL TABLE search USING fts5(
         message, facets, content='', contentless_delete=1,
         tokenize='unicode61 remove_diacritics 2');
-    PRAGMA user_version = 1;";
+    PRAGMA user_version = 2;";
 /// Same tokenizer as `SCHEMA`, so live and indexed searches accept the same events.
 const MATCHER_SCHEMA: &str = "
     PRAGMA temp_store = MEMORY;
     CREATE VIRTUAL TABLE search USING fts5(
         message, tokenize='unicode61 remove_diacritics 2');";
-const COLUMNS: &str = "events.id, events.event_id, p.name, events.level, events.time, c.name";
+const COLUMNS: &str =
+    "events.id, events.event_id, p.name, events.level, events.time, c.name, events.task";
 const NAMES: &str = "CROSS JOIN names p ON p.id = events.provider
     CROSS JOIN names c ON c.id = events.computer";
 
@@ -172,8 +173,8 @@ impl SearchIndex {
                 transaction.prepare_cached("INSERT OR IGNORE INTO names(name) VALUES (?1)")?;
             let mut find_name =
                 transaction.prepare_cached("SELECT id FROM names WHERE name = ?1")?;
-            let mut add_event =
-                transaction.prepare_cached("INSERT INTO events VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
+            let mut add_event = transaction
+                .prepare_cached("INSERT INTO events VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)")?;
             let mut add_text = transaction
                 .prepare_cached("INSERT INTO search(rowid, message, facets) VALUES (?1, ?2, ?3)")?;
             for IndexDocument { summary, text } in documents {
@@ -199,7 +200,8 @@ impl SearchIndex {
                     summary.level,
                     summary.time.map(|time| time.filetime() as i64),
                     provider,
-                    computer
+                    computer,
+                    summary.task
                 ])?;
                 let mut facets = format!("e{} p{provider} c{computer}", summary.event_id);
                 if let Some(level) = summary.level {
@@ -307,6 +309,7 @@ impl SearchIndex {
                 .get::<_, Option<i64>>(4)?
                 .and_then(|ticks| EventTime::from_filetime(ticks as u64)),
             computer: row.get(5)?,
+            task: row.get(6)?,
         })
     }
 
@@ -516,6 +519,7 @@ mod tests {
                 }
                 .into(),
                 level: (!id.is_multiple_of(3)).then_some(4),
+                task: (id % 5) as u16,
                 time: EventTime::from_filetime(id * 10_000_000),
                 computer: "PC".into(),
             },

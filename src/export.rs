@@ -274,6 +274,7 @@ mod tests {
             event_id: 1000,
             provider: "=cmd()".into(),
             level: Some(2),
+            task: 0,
             time: EventTime::from_filetime(133_801_632_000_000_001),
             computer: "PC".into(),
         }

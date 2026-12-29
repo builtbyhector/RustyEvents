@@ -259,6 +259,7 @@ mod tests {
             event_id: (id % 2) as u16,
             provider: "Test".into(),
             level: Some(level),
+            task: 0,
             time: EventTime::from_filetime(seconds * TICKS_PER_SECOND),
             computer: "PC".into(),
         }

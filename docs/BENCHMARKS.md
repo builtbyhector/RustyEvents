@@ -1,5 +1,98 @@
 # Benchmarks
 
+## Comparación de escritorio de 0.1.0-rc.1 con Event Viewer
+
+### Tanda automatizada elevada
+
+Se verificó que el ejecutor y ambos visores tenían la misma cuenta e integridad alta. Se alternó qué visor iba primero en cinco pares. Para el cambio de **System a Application**, el cronómetro fue desde la acción de seleccionar el canal hasta la captura en la que el OCR local reconoció el ID de la primera fila esperada. Se mantuvo el mismo tamaño de ventana y se comprobó que la primera entrada del canal siguiera siendo la misma durante cada par. Las cifras incluyen la granularidad del muestreo visual. La caché del sistema no se controló.
+
+| Cambio de System a Application | Pares | Mediana | P90 | Rango |
+|---|---:|---:|---:|---:|
+| WinTrace | 5 | 57,505 ms | 79,647 ms | 56,693–79,647 ms |
+| Event Viewer | 5 | 561,033 ms | 595,523 ms | 483,634–595,523 ms |
+
+| Operación pendiente de validación manual | Hito que quedó sin verificar |
+|---|---|
+| Arranque | La primera fila de System en Event Viewer. |
+| Filtro por ID | La primera coincidencia en ambos visores. El ID de prueba se eligió a partir de los eventos recientes de System. |
+| Apertura del EVTX | Confirmación del diálogo y primera fila del archivo de 21 041 152 bytes en ambos visores. |
+| Búsqueda sin índice en el EVTX | La primera coincidencia en una vista del mismo archivo cuya apertura se hubiera verificado. |
+
+### Estado de la campaña original
+
+El 29 de diciembre de 2026 se compiló el commit `85b92a3` en release con `cargo build --release --locked`. Se comprobó el usuario, el nivel de integridad y el estado de elevación de cada proceso. Los dos visores se ejecutaron con la misma cuenta. WinTrace recibió integridad media (`S-1-16-8192`, sin elevación) y `mmc.exe eventvwr.msc` recibió integridad alta (`S-1-16-12288`, elevado). La diferencia impidió iniciar la serie pareada. La automatización de escritorio tampoco tuvo acceso al árbol interno de MMC en esas condiciones. WinTrace desactiva los índices cuando se ejecuta elevado, de modo que la serie de búsqueda indexada necesita una sesión en la que ambos visores puedan abrirse con un token estándar. [Control de integridad de Windows](https://learn.microsoft.com/en-us/windows/win32/secauthz/mandatory-integrity-control) · [Restricciones de entrada entre procesos](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)
+
+| Prueba solicitada | Criterio de fin | Resultado comparativo |
+|---|---|---|
+| Arranque a System | Primera fila visible y utilizable tras lanzar cada visor por su entrada habitual. | Sin pares válidos. |
+| Cambio System → Application y regreso | Primera fila utilizable del canal de destino, por separado en cada dirección. | Sin pares válidos. |
+| Filtro por ID | Primera fila utilizable con el mismo ID exacto en System. | Sin pares válidos. |
+| Filtro por gravedad | Primera fila utilizable con el mismo nivel en System. | Sin pares válidos. |
+| Filtro por fecha | Primera fila utilizable dentro del mismo intervalo en System. | Sin pares válidos. |
+| Búsqueda en System | Misma primera coincidencia, con índice listo en WinTrace y búsqueda normal en Event Viewer. | Sin pares válidos. |
+| Búsqueda en EVTX | Misma primera coincidencia en el mismo archivo. WinTrace recorre los mensajes del archivo sin índice. | Sin pares válidos. |
+| Apertura de EVTX | Primera fila utilizable tras confirmar el mismo archivo. | Sin pares válidos. |
+| Construcción inicial del índice | Índice de System listo con cobertura completa en un perfil temporal vacío. | Pendiente. Coste propio de WinTrace. |
+| CPU y memoria | CPU y memoria del proceso del visor en la misma vista e intervalo. | Línea base indicada abajo. Sin pares válidos. |
+
+### Campaña elevada de cinco pruebas
+
+Cierra ambos visores. Abre PowerShell como administrador desde el menú Inicio y acepta la solicitud de Windows en persona. Ejecuta primero la sonda desde el repositorio:
+
+```powershell
+Set-Location C:\Proyectos\wintrace
+.\benches\desktop\measure.ps1 -Mode Probe -Campaign Elevated
+```
+
+Confirma que ambas filas muestran `S-1-16-12288`, `Elevated = 1` y `MatchesRunner = True`. Usa un EVTX local fuera del repositorio, un ID presente en System y una palabra alfanumérica encontrada en el mensaje de un evento del EVTX. El ID, la palabra y la ruta siguientes son ejemplos. Para ensayar un par antes de iniciar la serie, añade `-Repetitions 1 -Output .\target\desktop-benchmark\pilot.csv`.
+
+```powershell
+.\benches\desktop\measure.ps1 -Mode Manual -Campaign Elevated -Repetitions 10 -EvtxPath 'D:\privado\referencia.evtx' -EventId 10016 -SearchText ejemplo
+.\benches\desktop\summarize.ps1 -InputCsv .\target\desktop-benchmark\elevated.csv
+```
+
+| Prueba | Preparación y hito |
+|---|---|
+| Arranque | **F8** lanza el visor. Abre **Registros de Windows → Sistema** en MMC. Pulsa **F9** al ver la primera fila utilizable de System. El recorrido incluye la navegación inicial de MMC. |
+| Cambio de canal | Desde System sin filtros, mide el cambio a Application hasta su primera fila. |
+| Filtro por ID | Regresa a System antes de medir. Prepara el mismo ID exacto en **Filtros** o **Filtrar registro actual**. Mide desde **Aplicar** o **Aceptar** hasta la primera coincidencia. |
+| Apertura de EVTX | Quita los filtros. Prepara **Abrir archivo EVTX** o **Abrir registro guardado** con el archivo acordado. Mide desde confirmar el diálogo hasta la primera fila utilizable del archivo. |
+| Búsqueda sin índice | Ordena el EVTX con el evento más reciente primero. Prepara el mismo término en la búsqueda de WinTrace y en **Buscar** de MMC. Mide desde enviar la consulta hasta la misma primera coincidencia. |
+
+Para las pruebas posteriores al arranque, pulsa **F8** justo antes de activar la acción y **F9** cuando veas el resultado. Mantén visible la consola para seguir las indicaciones y coloca el foco en el visor antes de pulsar **F8**. Para buscar, elige una palabra cuyo primer resultado esté debajo de la fila inicial en ambos visores, ya que el punto de partida de **Buscar** puede excluir la fila seleccionada. Verifica la coincidencia por ID, fecha, proveedor y, cuando esté disponible, ID de registro. **F10** interrumpe la serie y descarta el par en curso. Al terminar un par, responde **S** solo si todos sus resultados eran equivalentes. El script alterna el visor que empieza, comprueba los tokens y valida que el SHA-256 del EVTX siga siendo el mismo. Las mediciones manuales incluyen la reacción del operador. Mantén constantes tamaño de ventana, escala, orden, permisos y carga. Las aperturas son de procesos nuevos con caché del sistema sin controlar.
+
+### Campaña de búsqueda indexada con cuenta estándar
+
+Inicia sesión con una cuenta estándar de Windows y abre PowerShell normalmente. Ambas aplicaciones deben arrancar con integridad media, sin elevación, y mostrar `MatchesRunner = True`. Si MMC solicita credenciales de administrador, cancela la solicitud y deja ese entorno fuera de la serie indexada. La cuenta necesita acceso al ejecutable, a los scripts y a System. Puedes proporcionar `-Executable` y `-Output` con rutas accesibles para esa cuenta.
+
+```powershell
+.\benches\desktop\measure.ps1 -Mode Probe -Campaign StandardIndexed
+.\benches\desktop\measure.ps1 -Mode Manual -Campaign StandardIndexed -Repetitions 10 -SearchText ejemplo
+.\benches\desktop\summarize.ps1 -InputCsv .\target\desktop-benchmark\standard-indexed.csv
+```
+
+El primer lanzamiento de WinTrace usa un perfil temporal vacío. Cronometra **Habilitar índice de System → índice listo con cobertura completa** una sola vez. Las siguientes búsquedas reutilizan ese índice y esperan a que esté listo antes de pulsar **F8**. Usa el mismo término en System y valida la primera coincidencia con el mismo criterio que en el EVTX. MMC realiza su búsqueda normal. El coste inicial de WinTrace se publica en una fila separada y queda fuera de las latencias de búsqueda. Encontrar una coincidencia, contar todas y recuperarlas son operaciones distintas.
+
+Las series solo escriben etiquetas fijas, tiempos y unidades en el CSV. Conserva los índices, el EVTX, los términos, las identidades de los eventos y cualquier grabación fuera del repositorio. La mediana es el promedio de los dos valores centrales en una serie con un número par de muestras. El P90 usa rango más próximo, `ceil(0.9 × n)`. El procedimiento manual queda disponible para las operaciones pendientes.
+
+### Línea base de WinTrace
+
+Diez lanzamientos de WinTrace en Windows x64 `10.0.26300.0`, con integridad media, perfil temporal aislado, System como vista inicial y sin interacción ni indexación. El ejecutable de release ocupó 8 503 296 bytes. Las muestras de memoria se tomaron después de la ventana de CPU inicial de aproximadamente tres segundos y una espera adicional de ocho segundos. La CPU en reposo se observó durante los cuatro segundos siguientes. Son contadores del proceso de WinTrace. La actividad de otros procesos del sistema no se aisló.
+
+| Métrica | n | Mediana | P90 |
+|---|---:|---:|---:|
+| CPU en los primeros 3 s, ms de CPU por segundo de pared | 10 | 457,636 | 472,980 |
+| CPU en reposo, ms de CPU por segundo de pared | 10 | 0,000 | 7,788 |
+| Memoria residente, MB decimales | 10 | 84,683 | 85,459 |
+| Memoria privada, MB decimales | 10 | 108,784 | 109,486 |
+
+El CSV incluye el hito auxiliar de detección de la ventana principal, con mediana de 47,263 ms y P90 de 68,087 ms. Se excluye de la prueba de arranque a eventos utilizables. [Muestras numéricas de la línea base](benchmark-rc1-desktop-baseline.csv)
+
+```powershell
+.\benches\desktop\measure.ps1 -Mode Baseline -Repetitions 10
+.\benches\desktop\summarize.ps1 -InputCsv .\target\desktop-benchmark\samples.csv
+```
+
 ## Protocolo
 
 Usa el mismo equipo, versión de Windows, cuenta, configuración energética, canal, conjunto de datos y ejecutable para cada comparación. Registra la versión de Rust, el perfil, las características de Cargo y la carga del equipo. Las pruebas nativas leen registros existentes. Un canal puede recibir eventos entre muestras. Para comparaciones controladas usa una máquina de referencia con actividad estable y registra el tamaño del canal y los límites de la consulta.

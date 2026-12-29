@@ -39,6 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 event_id: (id % 4096) as u16,
                 provider: format!("Provider-{}", id % 257).into(),
                 level: Some((id % 5) as u8),
+                task: 0,
                 time: time(id),
                 computer: "SYNTHETIC".into(),
             },

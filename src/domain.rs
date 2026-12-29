@@ -20,10 +20,32 @@ pub struct EventSummary {
     pub provider: Box<str>,
     /// Native severity level. Zero and an absent level are distinct.
     pub level: Option<u8>,
+    /// Task category assigned by the publisher, or zero without one.
+    pub task: u16,
     /// UTC timestamp if the event supplies one.
     pub time: Option<EventTime>,
     /// Computer name as stored in the event.
     pub computer: Box<str>,
+}
+
+/// Purpose that the manifest of a provider gives to a channel.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ChannelKind {
+    /// Problems with a known solution. Includes the classic logs.
+    Admin,
+    /// Regular activity of a component.
+    Operational,
+    /// High-volume tracing, usually disabled.
+    Analytic,
+    /// Diagnostics for the developers of the provider.
+    Debug,
+}
+
+impl ChannelKind {
+    /// Windows writes the channel straight to a trace file, without subscriptions.
+    pub fn is_direct(self) -> bool {
+        matches!(self, Self::Analytic | Self::Debug)
+    }
 }
 
 /// One event prepared for the local text index.
@@ -98,6 +120,13 @@ impl EventTime {
             [hour, minute, second] => (hour, minute, second, 1),
             _ => return None,
         };
+        let start = Self::from_calendar([year, month, day, hour, minute, second])?;
+        Some(start).zip(Self::from_filetime(start.ticks + unit * TICKS_PER_SECOND))
+    }
+
+    /// Converts a year, month, day, hour, minute and second. Dates that do not exist are rejected.
+    pub fn from_calendar(calendar: [u16; 6]) -> Option<Self> {
+        let [year, month, day, hour, minute, second] = calendar;
         if year < 1601 || !(1..=12).contains(&month) || day == 0 {
             return None;
         }
@@ -111,9 +140,12 @@ impl EventTime {
             + u64::from(second);
         let start = Self::from_filetime(seconds.checked_mul(TICKS_PER_SECOND)?)?;
         // Out-of-range fields such as February 30 or 25:00 roll over and no longer match.
-        (start.calendar == [year, month, day, hour, minute, second])
-            .then_some(start)
-            .zip(Self::from_filetime(start.ticks + unit * TICKS_PER_SECOND))
+        (start.calendar == calendar).then_some(start)
+    }
+
+    /// Year, month, day, hour, minute and second in UTC.
+    pub fn calendar(self) -> [u16; 6] {
+        self.calendar
     }
 
     /// Returns the original 100 ns ticks since 1601-01-01 UTC.

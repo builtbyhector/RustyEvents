@@ -70,7 +70,7 @@ impl WinTrace {
                 .catalog
                 .channels
                 .iter()
-                .filter(|channel| channel.subscribable)
+                .filter(|channel| channel.subscribable())
                 .map(|channel| channel.name.clone())
                 .collect(),
             // Files do not receive events.
@@ -221,11 +221,11 @@ impl WinTrace {
         let (status, color) = match (live.error, live.paused) {
             // The query usually fails for the same reason and is already explained.
             (Some(_), _) if matches!(self.page_state, PageState::Failed(_)) => {
-                (String::new(), theme::ERROR)
+                (String::new(), theme::error())
             }
-            (Some(error), _) => (text::error(error), theme::ERROR),
-            (None, true) => (text::live_paused(live.pending.len()), theme::WARNING),
-            (None, false) => (text::live_received(live.received), theme::ACCENT),
+            (Some(error), _) => (text::error(error), theme::error()),
+            (None, true) => (text::live_paused(live.pending.len()), theme::warning()),
+            (None, false) => (text::live_received(live.received), theme::accent()),
         };
         ui.scope(|ui| {
             // A long error leaves room for the title.
@@ -241,7 +241,7 @@ impl WinTrace {
         }
         if !live.failures.is_empty() {
             let label = text::unsubscribed(live.failures.len());
-            ui.colored_label(theme::WARNING, label).on_hover_ui(|ui| {
+            ui.colored_label(theme::warning(), label).on_hover_ui(|ui| {
                 for (channel, error) in live.failures.iter().take(12) {
                     ui.label(format!("{channel}: {}", text::error(*error)));
                 }
@@ -287,6 +287,7 @@ mod tests {
             event_id: 1,
             provider: "Test".into(),
             level: None,
+            task: 0,
             time: EventTime::from_filetime((10_000_000_000 + seconds) * 10_000_000),
             computer: "Test".into(),
         }

@@ -328,6 +328,7 @@ mod tests {
             event_id: 1,
             provider: "Test".into(),
             level: None,
+            task: 0,
             time: EventTime::from_filetime(seconds * 10_000_000),
             computer: "PC".into(),
         }

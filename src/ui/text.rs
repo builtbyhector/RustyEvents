@@ -3,7 +3,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use wintrace::{
-    domain::{ErrorKind, EventSummary, EventTime, TraceError},
+    domain::{ErrorKind, TraceError},
     eventlog,
 };
 
@@ -41,24 +41,46 @@ pub(super) const MISSING: &str = "—";
 pub(super) const XML: &str = "XML";
 
 texts! {
-    channel: "Canal", "Channel";
-    channel_search: "Buscar canal", "Find channel";
-    all_channels_hint: "Todos los canales con eventos que tu cuenta puede leer", "Every channel with events that your account can read";
-    toggle_channel: "Añadir o quitar de la selección", "Add to or remove from the selection";
-    include_empty: "Mostrar canales vacíos", "Show empty channels";
-    loading_channels: "Buscando canales…", "Looking for channels…";
-    empty_catalog: "Sin coincidencias", "No matches";
+    channel: "Registro", "Log";
+    channel_search: "Buscar un registro (Ctrl+L)", "Find a log (Ctrl+L)";
+    global_search: "Búsqueda global", "Global search";
+    global_search_hint: "Reúne todos los registros con eventos que tu cuenta puede leer", "Gathers every log with events that your account can read";
+    windows_logs: "Registros de Windows", "Windows Logs";
+    application_logs: "Registros de aplicaciones y servicios", "Applications and Services Logs";
+    evtx_files: "Archivos EVTX", "EVTX files";
+    multiple: "Selección múltiple", "Multiple selection";
+    multiple_hint: "Muestra casillas para reunir varios registros. También puedes pulsar con Ctrl.", "Shows check boxes to gather several logs. You can also click with Ctrl.";
+    tree_options: "Registros que se muestran", "Logs to show";
+    show_direct: "Analíticos y de depuración", "Analytic and debug";
+    show_empty: "Vacíos", "Empty";
+    show_hidden: "Mostrar todos", "Show all";
+    expand_all: "Expandir todo", "Expand all";
+    collapse_all: "Contraer todo", "Collapse all";
+    open_log: "Ver este registro", "View this log";
+    add_log: "Añadir a la selección", "Add to the selection";
+    remove_log: "Quitar de la selección", "Remove from the selection";
+    copy_name: "Copiar nombre completo", "Copy full name";
+    index_log: "Indexar para buscar en sus mensajes", "Index to search its messages";
+    state_empty: "Vacío", "Empty";
+    state_disabled: "Desactivado", "Disabled";
+    state_restricted: "Sin acceso", "No access";
+    state_unavailable: "No disponible", "Unavailable";
+    kind_admin: "Administrativo", "Admin";
+    kind_operational: "Operativo", "Operational";
+    kind_analytic: "Analítico", "Analytic";
+    kind_debug: "Depuración", "Debug";
+    loading_channels: "Buscando registros…", "Looking for logs…";
+    empty_catalog: "Ningún registro coincide", "No matching logs";
     event_id: "ID", "ID";
     all: "Todos", "All";
     severity: "Nivel", "Level";
+    filter: "Filtrar", "Filter";
     apply: "Aplicar", "Apply";
     refresh: "Actualizar", "Refresh";
     clear: "Limpiar", "Clear";
     invalid_id: "Introduce un ID entre 0 y 65535.", "Enter an ID between 0 and 65535.";
     invalid_time: "Introduce la fecha como AAAA-MM-DD o AAAA-MM-DD hh:mm.", "Enter the date as YYYY-MM-DD or YYYY-MM-DD hh:mm.";
     computer: "Equipo", "Computer";
-    from: "Desde (UTC)", "From (UTC)";
-    until: "Hasta (UTC)", "Until (UTC)";
     time_hint: "AAAA-MM-DD hh:mm", "YYYY-MM-DD hh:mm";
     exact_name: "Nombre completo", "Full name";
     search_hint: "Buscar en los mensajes", "Search messages";
@@ -72,20 +94,29 @@ texts! {
     loading: "Cargando…", "Loading…";
     cancelled: "Consulta cancelada", "Query cancelled";
     no_events: "No hay eventos que coincidan", "No matching events";
-    utc: "Fecha y hora (UTC)", "Date and time (UTC)";
-    provider: "Proveedor", "Provider";
-    record: "Registro", "Record";
+    event_time: "Fecha y hora", "Date and time";
+    provider: "Origen", "Source";
+    task: "Categoría de la tarea", "Task category";
+    no_task: "Ninguna", "None";
+    record: "N.º de registro", "Record number";
+    record_short: "N.º", "No.";
     select_event: "Selecciona un evento para ver sus detalles.", "Select an event to see its details.";
-    message: "Mensaje", "Message";
+    general: "General", "General";
+    details: "Detalles", "Details";
     copy: "Copiar", "Copy";
+    copy_row: "Copiar fila", "Copy row";
     message_unavailable: "No se pudo obtener el mensaje. Puedes consultar el XML del evento.", "The message could not be read. You can check the XML of the event.";
     xml_unavailable: "No se pudo obtener el XML del evento.", "The XML of the event could not be read.";
     filter_id: "Filtrar por este ID", "Filter by this ID";
     filter_this_level: "Filtrar por este nivel", "Filter by this level";
-    filter_provider: "Filtrar por este proveedor", "Filter by this provider";
+    filter_provider: "Filtrar por este origen", "Filter by this source";
     filter_computer: "Filtrar por este equipo", "Filter by this computer";
     nearby_events: "Eventos cercanos", "Nearby events";
-    nearby_hint: "Muestra lo que ocurrió alrededor de este evento en todos los canales", "Shows what happened around this event in every channel";
+    correlation: "Correlación temporal", "Time correlation";
+    find_log: "Buscar un registro", "Find a log";
+    page_keys: "Re Pág · Av Pág", "PgUp · PgDn";
+    select_first: "Selecciona antes un evento", "Select an event first";
+    nearby_hint: "Muestra lo que ocurrió alrededor de este evento en todos los registros", "Shows what happened around this event in every log";
 
     open_files: "Abrir archivo EVTX…", "Open EVTX file…";
     open_files_title: "Abrir archivos de registro de eventos", "Open event log files";
@@ -93,6 +124,7 @@ texts! {
     close_file: "Quitar de la lista. El archivo no se borra.", "Remove from the list. The file is not deleted.";
     file_search_hint: "La búsqueda lee los mensajes del archivo uno por uno y puede tardar.", "The search reads the messages of the file one by one and can take a while.";
 
+    open: "Abrir", "Open";
     export: "Exportar", "Export";
     export_title: "Exportar eventos", "Export events";
     export_name: "eventos", "events";
@@ -103,33 +135,43 @@ texts! {
     export_selection_hint: "Usa Ctrl o Mayús al pulsar filas para seleccionar varias", "Hold Ctrl or Shift while clicking rows to select several";
 
     options: "Opciones", "Options";
+    analysis: "Análisis", "Analysis";
+    statistics: "Estadísticas", "Statistics";
+    statistics_hint: "Muestra los eventos por nivel y su distribución en el tiempo", "Shows the events by level and their distribution over time";
+    theme: "Tema", "Theme";
+    theme_dark: "Oscuro", "Dark";
+    theme_light: "Claro", "Light";
+    shortcuts: "Atajos de teclado", "Keyboard shortcuts";
+    shortcut_detail_tabs: "Pestañas del detalle", "Detail tabs";
+    shortcut_pages: "Página anterior o siguiente", "Previous or next page";
+    shortcut_rows: "Recorrer eventos o el árbol", "Move through events or the tree";
     language: "Idioma", "Language";
+    time_zone: "Fechas y horas", "Dates and times";
+    local_time: "Hora local", "Local time";
     language_automatic: "El de Windows", "Same as Windows";
-    automatic_summary: "Calcular siempre el resumen", "Always calculate the summary";
-    automatic_summary_hint: "Lee todos los eventos de cada consulta, lo que usa el procesador unos segundos en canales grandes", "Reads every event of each query, which uses the processor for a few seconds in large channels";
+    automatic_summary: "Calcular siempre las estadísticas", "Always calculate the statistics";
+    automatic_summary_hint: "Lee todos los eventos de cada consulta, lo que usa el procesador unos segundos en registros grandes", "Reads every event of each query, which uses the processor for a few seconds in large logs";
     preferences_not_saved: "Abierto como administrador. Los cambios de esta sesión no se guardan.", "Running as administrator. Changes in this session are not saved.";
-    calculate_summary: "Calcular resumen", "Calculate summary";
+    calculate_summary: "Calcular estadísticas", "Calculate statistics";
     calculate_summary_hint: "Cuenta todos los eventos por nivel, tiempo y grupo", "Counts every event by level, time and group";
 
     live: "En directo", "Live";
     live_hint: "Añade los eventos nuevos que cumplen los filtros", "Adds the new events that match the filters";
-    group: "Agrupar", "Group";
+    group: "Agrupar eventos repetidos", "Group repeated events";
     group_hint: "Reúne los eventos repetidos. Pulsa un grupo para verlos todos", "Gathers repeated events. Click a group to see all of them";
     group_order_hint: "Pulsa Veces o Último para ordenar", "Click Count or Last to sort";
     groups_limited: "Hay demasiados grupos distintos. El total incluye también los que no se muestran.", "There are too many different groups. The total also includes the ones not shown.";
     occurrences: "Veces", "Count";
-    first_seen: "Primero (UTC)", "First (UTC)";
-    last_seen: "Último (UTC)", "Last (UTC)";
     counting: "Contando coincidencias…", "Counting matches…";
     partial: "El recuento no ha llegado al final. Hay al menos estos eventos.", "The count did not reach the end. There are at least this many events.";
     level_hint: "Pulsa para filtrar por este nivel o quitar el filtro", "Click to filter by this level or remove the filter";
 
-    indexes: "Índices", "Indexes";
-    index_scope: "La búsqueda en mensajes usa un índice por canal en tu perfil de Windows. Guarda las palabras de los mensajes y las propiedades de los eventos.", "Searching messages uses one index per channel in your Windows profile. It stores the words of the messages and the properties of the events.";
-    index_security: "Security y otros canales con acceso restringido no se indexan para no rebajar su protección.", "Security and other restricted channels are not indexed, so that their protection is not weakened.";
+    indexes: "Índices de búsqueda", "Search indexes";
+    index_scope: "La búsqueda en mensajes usa un índice por registro en tu perfil de Windows. Guarda las palabras de los mensajes y las propiedades de los eventos.", "Searching messages uses one index per log in your Windows profile. It stores the words of the messages and the properties of the events.";
+    index_security: "Seguridad y otros registros con acceso restringido no se indexan para no rebajar su protección.", "Security and other restricted logs are not indexed, so that their protection is not weakened.";
     index_elevated: "Los índices no están disponibles al ejecutar WinTrace como administrador. Ábrelo sin elevación para buscar en los mensajes.", "Indexes are not available while WinTrace runs as administrator. Open it without elevation to search messages.";
-    index_needed: "Los canales seleccionados todavía no tienen índice.", "The selected channels have no index yet.";
-    index_restricted: "Los canales restantes no admiten índice.", "The remaining channels cannot be indexed.";
+    index_needed: "Los registros seleccionados todavía no tienen índice.", "The selected logs have no index yet.";
+    index_restricted: "Los registros restantes no admiten índice.", "The remaining logs cannot be indexed.";
     state: "Estado", "State";
     events: "Eventos", "Events";
     size: "Tamaño", "Size";
@@ -150,16 +192,104 @@ pub(super) fn level(value: Option<u8>) -> String {
     let Some(code) = value else {
         return MISSING.into();
     };
-    let name = match code {
-        0 => pick("Siempre", "Always"),
+    match code {
+        // The Windows viewer does not tell this level from the fourth. The filter does.
+        0 => pick("Información (0)", "Information (0)"),
         1 => pick("Crítico", "Critical"),
         2 => "Error",
         3 => pick("Advertencia", "Warning"),
         4 => pick("Información", "Information"),
         5 => pick("Detallado", "Verbose"),
         _ => return code.to_string(),
-    };
-    format!("{code} · {name}")
+    }
+    .into()
+}
+
+/// Translates the names that most providers give to their logs.
+///
+/// Any other name stays as it is registered.
+pub(super) fn log_name(name: &str) -> &str {
+    const NAMES: [(&str, &str, &str); 25] = [
+        ("Application", "Aplicación", "Application"),
+        ("Security", "Seguridad", "Security"),
+        ("Setup", "Instalación", "Setup"),
+        ("System", "Sistema", "System"),
+        ("ForwardedEvents", "Eventos reenviados", "Forwarded Events"),
+        ("HardwareEvents", "Eventos de hardware", "Hardware Events"),
+        (
+            "Key Management Service",
+            "Servicio de administración de claves",
+            "Key Management Service",
+        ),
+        ("Operational", "Operativo", "Operational"),
+        ("Admin", "Administrador", "Admin"),
+        ("Analytic", "Analítico", "Analytic"),
+        ("Debug", "Depuración", "Debug"),
+        ("Diagnostic", "Diagnóstico", "Diagnostic"),
+        ("Diagnostics", "Diagnósticos", "Diagnostics"),
+        ("Performance", "Rendimiento", "Performance"),
+        ("Trace", "Seguimiento", "Trace"),
+        ("Audit", "Auditoría", "Audit"),
+        ("Informational", "Informativo", "Informational"),
+        ("Connectivity", "Conectividad", "Connectivity"),
+        ("Networking", "Redes", "Networking"),
+        ("Storage", "Almacenamiento", "Storage"),
+        ("Verbose", "Detallado", "Verbose"),
+        (
+            "OperationalVerbose",
+            "Operativo detallado",
+            "Operational verbose",
+        ),
+        ("FirewallVerbose", "Firewall detallado", "Firewall verbose"),
+        (
+            "ConnectionSecurity",
+            "Seguridad de conexión",
+            "Connection security",
+        ),
+        (
+            "ConnectionSecurityVerbose",
+            "Seguridad de conexión detallada",
+            "Connection security verbose",
+        ),
+    ];
+    NAMES
+        .iter()
+        .find(|(known, ..)| name.eq_ignore_ascii_case(known))
+        .map_or(name, |(_, spanish, english_name)| {
+            pick(spanish, english_name)
+        })
+}
+
+/// Name of a log or a file for a title: the log itself, and what sets it apart.
+pub(super) fn source_title(name: &str) -> String {
+    let short = short_name(name);
+    match short.rsplit_once('/') {
+        Some((owner, log)) if !eventlog::is_file(name) => format!("{owner} · {}", log_name(log)),
+        _ => log_name(short).into(),
+    }
+}
+
+/// Prepares a text for comparing and sorting without case or Spanish accents.
+pub(super) fn fold(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|letter| match letter {
+            'á' => 'a',
+            'é' => 'e',
+            'í' => 'i',
+            'ó' => 'o',
+            'ú' | 'ü' => 'u',
+            other => other,
+        })
+        .collect()
+}
+
+/// Shown in place of the name of a task category, as in the Windows viewer.
+pub(super) fn task_number(task: u16) -> String {
+    match task {
+        0 => no_task().into(),
+        _ => format!("({task})"),
+    }
 }
 
 pub(super) fn filter_level(value: Option<u8>) -> String {
@@ -201,10 +331,10 @@ pub(super) fn event_count(value: u64) -> String {
 }
 
 pub(super) fn channel_count(value: usize) -> String {
-    count(value as u64, ["canal", "canales"], ["channel", "channels"])
+    count(value as u64, ["registro", "registros"], ["log", "logs"])
 }
 
-/// Counts sources, which are called channels unless there is some file among them.
+/// Counts sources, which are called logs unless there is some file among them.
 pub(super) fn source_count(value: usize, files: bool) -> String {
     if files {
         count(value as u64, ["origen", "orígenes"], ["source", "sources"])
@@ -222,24 +352,45 @@ pub(super) fn short_name(name: &str) -> &str {
     name.strip_prefix("Microsoft-Windows-").unwrap_or(name)
 }
 
-pub(super) fn all_channels(channels: usize) -> String {
-    let label = pick("Todos los canales", "All channels");
+pub(super) fn global_title(channels: usize) -> String {
     match channels {
-        0 => label.into(),
-        _ => format!("{label} ({channels})"),
+        0 => global_search().into(),
+        _ => format!("{} · {}", global_search(), channel_count(channels)),
     }
 }
 
-pub(super) fn page(page: usize, rows: usize) -> String {
+/// Size of the catalog and part of it that the tree leaves out.
+pub(super) fn catalog_total(channels: usize, hidden: usize) -> String {
+    let total = channel_count(channels);
+    match hidden {
+        0 => total,
+        _ => format!(
+            "{total} · {} {}",
+            number(hidden as u64),
+            pick("ocultos", "hidden")
+        ),
+    }
+}
+
+/// Position in the results, with their total if it is known and the page does not show it.
+pub(super) fn page(page: usize, rows: usize, total: Option<u64>) -> String {
     let label = pick("Página", "Page");
-    format!("{label} {page} · {}", event_count(rows as u64))
+    let rows = rows as u64;
+    match total.filter(|total| *total > rows) {
+        Some(total) => format!(
+            "{label} {page} · {} {} {}",
+            number(rows),
+            pick("de", "of"),
+            event_count(total)
+        ),
+        None => format!("{label} {page} · {}", event_count(rows)),
+    }
 }
 
 pub(super) fn filters(active: usize) -> String {
-    let label = pick("Filtros", "Filters");
     match active {
-        0 => label.into(),
-        _ => format!("{label} ({active})"),
+        0 => filter().into(),
+        _ => format!("{} ({active})", filter()),
     }
 }
 
@@ -264,8 +415,33 @@ pub(super) fn total(value: u64, partial: bool) -> String {
     format!("{least}{}", event_count(value))
 }
 
+/// Adds the zone of the dates to their label.
+fn dated(label: &str, local: bool) -> String {
+    format!("{label} ({})", if local { "local" } else { "UTC" })
+}
+
+pub(super) fn date_time(local: bool) -> String {
+    dated(event_time(), local)
+}
+
+pub(super) fn from(local: bool) -> String {
+    dated(pick("Desde", "From"), local)
+}
+
+pub(super) fn until(local: bool) -> String {
+    dated(pick("Hasta", "Until"), local)
+}
+
+pub(super) fn first_seen(local: bool) -> String {
+    dated(pick("Primero", "First"), local)
+}
+
+pub(super) fn last_seen(local: bool) -> String {
+    dated(pick("Último", "Last"), local)
+}
+
 /// Interval of the timeline with its events by severity.
-pub(super) fn interval(start: EventTime, end: EventTime, counts: [u64; 3]) -> String {
+pub(super) fn interval(start: &str, end: &str, counts: [u64; 3]) -> String {
     let [errors, warnings, others] = counts.map(number);
     pick(
         format!(
@@ -339,18 +515,6 @@ pub(super) fn index_total(value: usize, size: u64) -> String {
     format!("{} · {}", index_count(value), bytes(size))
 }
 
-pub(super) fn selected_event(event: &EventSummary) -> String {
-    format!(
-        "{} {} · {} {} · {} · {}",
-        pick("Evento", "Event"),
-        event.event_id,
-        record(),
-        event.record_id,
-        short_name(&event.channel),
-        event.computer
-    )
-}
-
 pub(super) fn export_selection(events: usize, format: &str) -> String {
     let events = count(
         events as u64,
@@ -387,12 +551,12 @@ pub(super) fn error(error: TraceError) -> String {
             "Your account has no access to this resource.",
         ),
         ErrorKind::ChannelNotFound => pick(
-            "Windows no encuentra el canal o el archivo.",
-            "Windows cannot find the channel or the file.",
+            "Windows no encuentra el registro o el archivo.",
+            "Windows cannot find the log or the file.",
         ),
         ErrorKind::InvalidQuery => pick(
-            "Windows no admite esta consulta en el canal.",
-            "Windows does not support this query in the channel.",
+            "Windows no admite esta consulta en el registro.",
+            "Windows does not support this query in the log.",
         ),
         ErrorKind::LogChanged => pick(
             "El registro ha cambiado. Actualiza la consulta.",
@@ -420,10 +584,10 @@ pub(super) fn error(error: TraceError) -> String {
             "Type at least one letter or number to search.",
         ),
         ErrorKind::IndexForbidden => pick(
-            "Este canal tiene acceso restringido y su índice quedaría menos protegido que el registro.",
-            "This channel is restricted and its index would be less protected than the log.",
+            "Este registro tiene acceso restringido y su índice quedaría menos protegido.",
+            "This log is restricted and its index would be less protected than the log.",
         ),
-        ErrorKind::NotIndexed => pick("El canal no tiene índice.", "The channel has no index."),
+        ErrorKind::NotIndexed => pick("El registro no tiene índice.", "The log has no index."),
         ErrorKind::Export => pick(
             "No se pudo escribir el archivo.",
             "The file could not be written.",
@@ -457,17 +621,19 @@ mod tests {
         assert_eq!(number(1_234_567), "1\u{a0}234\u{a0}567");
         assert_eq!(bytes(1), "1 KB");
         assert_eq!(bytes(5_767_168), "5,5 MB");
-        assert_eq!(channel_count(1), "1 canal");
+        assert_eq!(channel_count(1), "1 registro");
         set_language(Language::English);
         assert_eq!(number(9999), "9,999");
         assert_eq!(number(1_234_567), "1,234,567");
         assert_eq!(bytes(5_767_168), "5.5 MB");
-        assert_eq!(channel_count(2), "2 channels");
+        assert_eq!(channel_count(2), "2 logs");
         set_language(Language::Spanish);
     }
 
     #[test]
     fn files_and_channels_have_short_names() {
+        assert_eq!(source_title("C:\\a/b\\x.evtx"), "x.evtx");
+        assert_eq!(fold("Analítico"), "analitico");
         assert_eq!(short_name("C:\\logs\\old system.evtx"), "old system.evtx");
         assert_eq!(
             short_name("Microsoft-Windows-Ntfs/Operational"),

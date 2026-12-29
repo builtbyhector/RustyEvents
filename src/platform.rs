@@ -1,13 +1,18 @@
-//! Win32 boundary for the file dialogs and the language of the user.
+//! Win32 boundary for the file dialogs, the language and the time zone of the user.
 
 #![allow(unsafe_code)]
 
+use crate::domain::EventTime;
 use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
 
 use windows::{
     Win32::{
-        Foundation::HWND,
+        Foundation::{HWND, SYSTEMTIME},
         Globalization::GetUserDefaultUILanguage,
+        System::Time::{
+            DYNAMIC_TIME_ZONE_INFORMATION, GetDynamicTimeZoneInformation,
+            SystemTimeToTzSpecificLocalTimeEx, TIME_ZONE_ID_INVALID,
+        },
         UI::Controls::Dialogs::{
             GetOpenFileNameW, GetSaveFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER,
             OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
@@ -51,6 +56,71 @@ pub fn prefers_spanish() -> bool {
     const SPANISH: u16 = 0x0A;
     // SAFETY: the function takes no arguments and only returns a language identifier.
     unsafe { GetUserDefaultUILanguage() & PRIMARY_LANGUAGE == SPANISH }
+}
+
+/// Time zone of Windows, with its rules for daylight saving time in each year.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimeZone(DYNAMIC_TIME_ZONE_INFORMATION);
+
+impl TimeZone {
+    /// Reads the one configured now.
+    pub fn current() -> Option<Self> {
+        let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
+        // SAFETY: the pointer is valid for one structure, which the call only writes.
+        let state = unsafe { GetDynamicTimeZoneInformation(&mut zone) };
+        (state != TIME_ZONE_ID_INVALID).then_some(Self(zone))
+    }
+
+    /// Finds one by the name of its registry key, which does not depend on the language.
+    pub fn named(name: &str) -> Option<Self> {
+        use windows::Win32::System::Time::EnumDynamicTimeZoneInformation;
+        for index in 0.. {
+            let mut zone = DYNAMIC_TIME_ZONE_INFORMATION::default();
+            // SAFETY: the pointer is valid for one structure, which the call only writes.
+            if unsafe { EnumDynamicTimeZoneInformation(index, &mut zone) } != 0 {
+                break;
+            }
+            let key = zone.TimeZoneKeyName.split(|unit| *unit == 0).next()?;
+            if String::from_utf16_lossy(key) == name {
+                return Some(Self(zone));
+            }
+        }
+        None
+    }
+
+    /// Seconds to add to UTC at an instant, under the rules of its year.
+    ///
+    /// Returns `None` if Windows cannot represent the local date.
+    pub fn offset(&self, time: EventTime) -> Option<i64> {
+        const TICKS_PER_SECOND: u64 = 10_000_000;
+        if self.0.DynamicDaylightTimeDisabled {
+            // The user has turned daylight saving time off in Windows, but the conversion ignores it.
+            return Some(-60 * i64::from(self.0.Bias + self.0.StandardBias));
+        }
+        let [year, month, day, hour, minute, second] = time.calendar();
+        let utc = SYSTEMTIME {
+            wYear: year,
+            wMonth: month,
+            wDay: day,
+            wHour: hour,
+            wMinute: minute,
+            wSecond: second,
+            ..Default::default()
+        };
+        let mut local = SYSTEMTIME::default();
+        // SAFETY: the three pointers are valid for the call, which only writes the last one.
+        unsafe { SystemTimeToTzSpecificLocalTimeEx(Some(&self.0), &utc, &mut local) }.ok()?;
+        let local = EventTime::from_calendar([
+            local.wYear,
+            local.wMonth,
+            local.wDay,
+            local.wHour,
+            local.wMinute,
+            local.wSecond,
+        ])?;
+        let seconds = |time: EventTime| (time.filetime() / TICKS_PER_SECOND) as i64;
+        Some(seconds(local) - seconds(time))
+    }
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -136,5 +206,14 @@ mod tests {
             ]
         );
         assert!(split_paths(&units("\0\0")).is_empty());
+    }
+
+    #[test]
+    fn daylight_saving_time_can_be_turned_off_in_windows() {
+        let (summer, _) = EventTime::parse_span("2026-07-15").unwrap();
+        let mut zone = TimeZone::named("Romance Standard Time").unwrap();
+        assert_eq!(zone.offset(summer), Some(7200));
+        zone.0.DynamicDaylightTimeDisabled = true;
+        assert_eq!(zone.offset(summer), Some(3600));
     }
 }

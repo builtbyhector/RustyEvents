@@ -6,7 +6,11 @@ use wintrace::{
     domain::{EventFilter, EventTime},
 };
 
-use super::{PageState, Scope, WinTrace, text, theme};
+use super::{
+    PageState, Scope, WinTrace,
+    table::{ICON, LEVEL, level_icon},
+    text, theme,
+};
 
 const BARS: usize = 160;
 const BARS_HEIGHT: f32 = 34.0;
@@ -62,7 +66,7 @@ impl WinTrace {
         } else if self.analysis.is_none()
             && self.analysis_job.is_none()
             && ready
-            && (self.grouped || self.preferences.automatic_summary)
+            && (self.grouped || (self.preferences.automatic_summary && self.preferences.statistics))
         {
             self.analyse();
         }
@@ -80,10 +84,18 @@ impl WinTrace {
                 let channel = self.catalog.channels.iter().find(|it| it.name == *name);
                 let file = self.files.iter().find(|file| file.path == *name);
                 channel
-                    .and_then(|channel| channel.records)
+                    .and_then(|channel| channel.records())
                     .or_else(|| file?.records.ok())
             })
             .sum()
+    }
+
+    /// Number of matches, if it is known without reading more events.
+    pub(super) fn total(&self) -> Option<u64> {
+        match &self.analysis {
+            Some(analysis) => (analysis.complete && !analysis.truncated).then_some(analysis.total),
+            None => self.known_total(),
+        }
     }
 
     pub(super) fn poll_analysis(&mut self) {
@@ -147,15 +159,19 @@ impl WinTrace {
 
     /// Total, severity and timeline over the table.
     pub(super) fn summary_strip(&mut self, ui: &mut Ui) {
+        if !self.preferences.statistics && !self.grouped {
+            return;
+        }
         let mut level = None;
         let mut calculate = false;
         ui.horizontal_wrapped(|ui| {
-            ui.set_min_height(20.0);
+            // Texts and buttons of the same height stay aligned.
+            ui.spacing_mut().button_padding.y = 1.0;
             let running = self.analysis_job.is_some();
             let Some(analysis) = &self.analysis else {
                 if running {
                     ui.spinner();
-                    ui.colored_label(theme::MUTED, text::counting());
+                    ui.colored_label(theme::muted(), text::counting());
                     if ui.small_button(text::cancel()).clicked() {
                         self.analysis_job = None;
                     }
@@ -184,7 +200,7 @@ impl WinTrace {
             }
             for (severity, count) in &analysis.levels {
                 let active = severity.is_some() && self.inputs.level == *severity;
-                let label = format!("{}  {}", text::level(*severity), text::number(*count));
+                let label = format!("{}: {}", text::level(*severity), text::number(*count));
                 let color = theme::level_color(*severity);
                 let label = RichText::new(label).size(12.0).color(color);
                 let chip = ui
@@ -209,10 +225,10 @@ impl WinTrace {
             self.apply_filters();
         } else if let Some((start, end)) = range {
             self.push_view();
-            self.inputs.from = start.to_string();
+            self.inputs.from = self.clock.input(start);
             // The field includes the whole second that it names.
             self.inputs.until = EventTime::from_filetime(end.filetime() - TICKS_PER_SECOND)
-                .map_or(String::new(), |time| time.to_string());
+                .map_or(String::new(), |time| self.clock.input(time));
             self.filters_open = true;
             self.run();
         }
@@ -223,12 +239,13 @@ impl WinTrace {
         // The space is reserved so that the table does not move when the figures arrive.
         let size = vec2(ui.available_width(), BARS_HEIGHT + 14.0);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        let clock = &self.clock;
         let summary = &mut self.summary;
         let bars = &summary.bars;
         let (first, last) = summary.span?;
         let plot = Rect::from_min_size(rect.min, vec2(rect.width(), BARS_HEIGHT));
         let painter = ui.painter_at(rect);
-        painter.rect_filled(plot, 0.0, theme::FIELD);
+        painter.rect_filled(plot, 0.0, theme::field());
         let step = plot.width() / bars.len() as f32;
         let highest = bars
             .iter()
@@ -253,9 +270,9 @@ impl WinTrace {
             let gap = if step > 3.0 { 1.0 } else { 0.0 };
             let mut bottom = plot.bottom();
             for (height, color) in [
-                (errors, theme::ERROR),
-                (warnings, theme::WARNING),
-                (height - errors - warnings, theme::BORDER),
+                (errors, theme::error()),
+                (warnings, theme::warning()),
+                (height - errors - warnings, theme::border()),
             ] {
                 let area = Rect::from_min_max(
                     pos2(left, bottom - height),
@@ -268,7 +285,13 @@ impl WinTrace {
         let font = FontId::proportional(10.0);
         let axis = |x, align, time: EventTime| {
             let position = pos2(x, plot.bottom() + 1.0);
-            painter.text(position, align, time, font.clone(), theme::HINT);
+            painter.text(
+                position,
+                align,
+                &clock.show(time).text,
+                font.clone(),
+                theme::hint(),
+            );
         };
         axis(plot.left(), Align2::LEFT_TOP, first);
         axis(plot.right(), Align2::RIGHT_TOP, last);
@@ -289,7 +312,7 @@ impl WinTrace {
             pos2(plot.left() + from as f32 * step, plot.top()),
             pos2(plot.left() + (to + 1) as f32 * step, plot.bottom()),
         );
-        painter.rect_filled(selection, 0.0, theme::ACCENT.gamma_multiply(0.18));
+        painter.rect_filled(selection, 0.0, theme::accent().gamma_multiply(0.18));
         let range = (bars[from].start, bars[to].end);
         let finished = response.clicked() || response.drag_stopped();
         let mut counts = [0; 3];
@@ -298,7 +321,11 @@ impl WinTrace {
                 *total += count;
             }
         }
-        response.on_hover_text_at_pointer(text::interval(range.0, range.1, counts));
+        response.on_hover_text_at_pointer(text::interval(
+            &clock.show(range.0).text,
+            &clock.show(range.1).text,
+            counts,
+        ));
         if finished {
             summary.anchor = None;
             return Some(range);
@@ -321,8 +348,8 @@ impl WinTrace {
         } else {
             (84.0, 60.0, 134.0)
         };
-        let provider = (full - count - id - first - 238.0 - channel).max(40.0);
-        let widths = [count, 104.0, id, provider, channel, first, 134.0];
+        let provider = (full - count - id - first - 134.0 - LEVEL - ICON - channel).max(40.0);
+        let widths = [ICON, LEVEL, count, id, provider, channel, first, 134.0];
         let mark = |order| {
             if self.summary.order == order {
                 " ⬇"
@@ -330,38 +357,41 @@ impl WinTrace {
                 ""
             }
         };
+        let local = self.clock.is_local();
         let count = format!("{}{}", text::occurrences(), mark(GroupOrder::Count));
-        let last = format!("{}{}", text::last_seen(), mark(GroupOrder::Last));
+        let last = format!("{}{}", text::last_seen(local), mark(GroupOrder::Last));
         let titles = [
-            count.as_str(),
+            "",
             text::severity(),
+            count.as_str(),
             text::event_id(),
             text::provider(),
             if channel > 0.0 { text::channel() } else { "" },
-            text::first_seen(),
+            &text::first_seen(local),
             &last,
         ];
         let cells: Vec<_> = titles
             .into_iter()
             .zip(widths)
-            .map(|(title, width)| (title, theme::MUTED, width))
+            .map(|(title, width)| (title, theme::muted(), width))
             .collect();
         let (rect, response) = theme::header(ui, &cells);
         let response = response.on_hover_text(text::group_order_hint());
         if response.clicked()
             && let Some(position) = response.interact_pointer_pos()
         {
-            self.summary.order = if position.x < rect.left() + widths[0] {
-                GroupOrder::Count
-            } else if position.x > rect.right() - widths[6] {
-                GroupOrder::Last
-            } else {
-                self.summary.order
-            };
+            self.summary.order =
+                if (ICON + LEVEL..ICON + LEVEL + widths[2]).contains(&(position.x - rect.left())) {
+                    GroupOrder::Count
+                } else if position.x > rect.right() - widths[7] {
+                    GroupOrder::Last
+                } else {
+                    self.summary.order
+                };
             self.update_summary();
         }
         if self.summary.limited {
-            ui.colored_label(theme::WARNING, text::groups_limited());
+            ui.colored_label(theme::warning(), text::groups_limited());
         }
         if self.summary.groups.is_empty() && self.analysis.is_some() && self.analysis_job.is_none()
         {
@@ -382,10 +412,10 @@ impl WinTrace {
                         let count = text::number(group.count);
                         let level = text::level(key.level);
                         let event_id = key.event_id.to_string();
-                        let time = |time: Option<EventTime>| {
-                            time.map_or(text::MISSING.into(), |time| time.to_string())
-                        };
+                        let time = |time: Option<EventTime>| time.map(|time| self.clock.show(time));
                         let (first, last) = (time(group.first), time(group.last));
+                        let [first, last] = [&first, &last]
+                            .map(|time| time.as_ref().map_or(text::MISSING, |time| &time.text));
                         // Two names can only be shortened to the same one across channels.
                         let provider = if channel > 0.0 || provider < 260.0 {
                             text::short_name(&key.provider)
@@ -393,20 +423,26 @@ impl WinTrace {
                             &key.provider
                         };
                         let texts = [
-                            (count.as_str(), theme::INK),
-                            (&level, theme::level_color(key.level)),
-                            (&event_id, theme::INK),
-                            (provider, theme::INK),
-                            (text::short_name(&key.channel), theme::MUTED),
-                            (&first, theme::MUTED),
-                            (&last, theme::INK),
+                            ("", theme::ink()),
+                            (level.as_str(), theme::ink()),
+                            (&count, theme::ink()),
+                            (&event_id, theme::ink()),
+                            (provider, theme::ink()),
+                            (
+                                text::log_name(text::short_name(&key.channel)),
+                                theme::muted(),
+                            ),
+                            (first, theme::muted()),
+                            (last, theme::ink()),
                         ];
                         let cells: Vec<_> = texts
                             .into_iter()
                             .zip(widths)
                             .map(|((text, color), width)| (text, color, width))
                             .collect();
-                        if theme::row(ui, index, false, &cells).clicked() {
+                        let row = theme::row(ui, index, false, &cells);
+                        level_icon(ui, row.rect, key.level);
+                        if row.clicked() {
                             chosen = Some(key.clone());
                         }
                     }

@@ -8,7 +8,7 @@ use wintrace::{
     service::{ExportSource, ExportUpdate, Request},
 };
 
-use super::{WinTrace, poll_once, text, theme};
+use super::{WinTrace, poll_once, shortcuts, text, theme};
 
 /// The current export, or the outcome of the last one.
 #[derive(Default)]
@@ -38,37 +38,62 @@ impl WinTrace {
             .collect()
     }
 
+    /// Events that an export of the selection would write.
+    pub(super) fn chosen_count(&self) -> usize {
+        match self.marked.len() {
+            0 => usize::from(self.selected.is_some()),
+            marked => marked,
+        }
+    }
+
     pub(super) fn export_menu(&mut self, ui: &mut Ui) {
-        let running = self.export.job.is_some();
-        ui.add_enabled_ui(!running, |ui| {
-            ui.menu_button(text::export(), |ui| {
-                let formats = [
-                    (ExportFormat::Csv, "CSV", text::export_all_csv()),
-                    (ExportFormat::Json, "JSON", text::export_all_json()),
-                ];
-                for (format, _, label) in formats {
-                    if ui.button(label).clicked() {
-                        self.start_export(ExportSource::Query(self.request.clone()), format);
-                    }
-                }
-                ui.separator();
-                let chosen = match self.marked.len() {
-                    0 => usize::from(self.selected.is_some()),
-                    marked => marked,
-                };
-                for (format, name, _) in formats {
-                    let button = Button::new(text::export_selection(chosen, name));
-                    if ui.add_enabled(chosen > 0, button).clicked() {
-                        self.start_export(ExportSource::Events(self.chosen_events()), format);
-                    }
-                }
-                ui.label(
-                    RichText::new(text::export_selection_hint())
-                        .size(11.0)
-                        .color(theme::MUTED),
-                );
-            });
-        });
+        for (format, label) in [
+            (ExportFormat::Csv, text::export_all_csv()),
+            (ExportFormat::Json, text::export_all_json()),
+        ] {
+            let mut button = Button::new(label);
+            if format == ExportFormat::Csv {
+                button = button.shortcut_text(ui.ctx().format_shortcut(&shortcuts::EXPORT));
+            }
+            if ui.add(button).clicked() {
+                self.start_export(ExportSource::Query(self.request.clone()), format);
+            }
+        }
+        ui.separator();
+        if let Some(format) = self.export_selection_menu(ui) {
+            self.export_selection(format);
+        }
+        ui.label(
+            RichText::new(text::export_selection_hint())
+                .size(11.0)
+                .color(theme::muted()),
+        );
+    }
+
+    /// Returns the format that the user chooses for the selection.
+    pub(super) fn export_selection_menu(&self, ui: &mut Ui) -> Option<ExportFormat> {
+        let chosen = self.chosen_count();
+        let ready = chosen > 0 && !self.export.is_running();
+        let mut format = None;
+        for (candidate, name) in [(ExportFormat::Csv, "CSV"), (ExportFormat::Json, "JSON")] {
+            let button = Button::new(text::export_selection(chosen, name));
+            if ui.add_enabled(ready, button).clicked() {
+                format = Some(candidate);
+                ui.close();
+            }
+        }
+        format
+    }
+
+    pub(super) fn export_selection(&mut self, format: ExportFormat) {
+        self.start_export(ExportSource::Events(self.chosen_events()), format);
+    }
+
+    /// Exports every result to the format that spreadsheets open.
+    pub(super) fn export_results(&mut self) {
+        if !self.export.is_running() {
+            self.start_export(ExportSource::Query(self.request.clone()), ExportFormat::Csv);
+        }
     }
 
     fn start_export(&mut self, source: ExportSource, format: ExportFormat) {
@@ -112,14 +137,14 @@ impl WinTrace {
         let (message, color, running) = match (&self.export.outcome, self.export.written) {
             (Some(Ok((events, failures))), _) => {
                 let color = if *failures > 0 {
-                    theme::WARNING
+                    theme::warning()
                 } else {
-                    theme::ACCENT
+                    theme::accent()
                 };
                 (text::exported(*events, *failures), color, false)
             }
-            (Some(Err(error)), _) => (text::error(*error), theme::ERROR, false),
-            (None, Some(events)) => (text::exporting(events), theme::INK, true),
+            (Some(Err(error)), _) => (text::error(*error), theme::error(), false),
+            (None, Some(events)) => (text::exporting(events), theme::ink(), true),
             (None, None) => return,
         };
         ui.horizontal_wrapped(|ui| {

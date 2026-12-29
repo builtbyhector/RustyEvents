@@ -80,11 +80,27 @@ La decisión sobre qué canales se indexan depende de su descriptor y no del tok
 
 **Aceptada.** El ejecutable dependía de `vcruntime140.dll`, que un Windows recién instalado no incluye. `.cargo/config.toml` activa `crt-static` para que se distribuya un único archivo. Las correcciones de ese runtime llegan con cada compilación y no con Windows Update. [Linkage](https://doc.rust-lang.org/reference/linkage.html#static-and-dynamic-c-runtimes)
 
+## 018 · Jerarquía a partir del proveedor propietario
+
+**Aceptada.** El Visor de eventos no agrupa los canales por su nombre, sino por el proveedor que los declara, `EvtChannelConfigOwningPublisher`, y muestra su título. WinTrace aplica la misma regla. En el equipo de desarrollo se comparó con el árbol del visor de Windows: ambos contienen los mismos 519 registros de aplicaciones y servicios sin contar los analíticos y de depuración, y coinciden 378 carpetas de 383. Las demás son proveedores que comparten título, que el visor separa añadiendo el nombre, y un título cuya traducción rompe el patrón y crea la carpeta «Interfaz de usuario de Microsoft». En ese caso se usa el nombre del proveedor. [Propiedades de un canal](https://learn.microsoft.com/en-us/windows/win32/api/winevt/ne-winevt-evt_channel_config_property_id)
+
+## 019 · Temas, iconos y tipografía sin dependencias
+
+**Aceptada.** Los dos temas son paletas propias y siguen a Windows salvo que el usuario elija otro. Los iconos se dibujan con trazos, sin fuentes ni imágenes. El texto usa Segoe UI, que se lee de la carpeta de fuentes de Windows al arrancar y no se distribuye. Si falta, se usa la fuente incluida en egui.
+
+## 020 · Categoría de la tarea
+
+**Aceptada.** La lista lee `EvtSystemTask`, un número, y el nombre se pide al proveedor una sola vez para cada categoría visible. Leerlo con cada evento abriría los recursos de mensajes durante la paginación. El índice guarda el número, lo que eleva `SCHEMA_VERSION` a 2 y reconstruye los índices anteriores.
+
+## 021 · Hora local en la interfaz y UTC en el resto
+
+**Aceptada.** `SystemTimeToTzSpecificLocalTimeEx` aplica las reglas de horario de verano del año de cada evento, que Windows mantiene al día. Una tabla propia o una dependencia con su base de datos podrían contradecir al sistema. `FileTimeToLocalFileTime` se descartó porque aplica a cualquier fecha el desfase actual. La conversión de hora local a UTC se resuelve con esa misma función, porque la inversa de Windows elige en silencio una de las dos pasadas de una hora repetida. [SystemTimeToTzSpecificLocalTimeEx](https://learn.microsoft.com/en-us/windows/win32/api/timezoneapi/nf-timezoneapi-systemtimetotzspecificlocaltimeex)
+
 ## Dependencias directas
 
 | Dependencia resuelta | Licencia declarada | Uso |
 |---|---|---|
-| `windows 0.62.2` | MIT OR Apache-2.0 | API de eventos, permisos, diálogos de archivo e idioma. [Paquete](https://docs.rs/crate/windows/0.62.2) |
+| `windows 0.62.2` | MIT OR Apache-2.0 | API de eventos, permisos, diálogos de archivo, idioma y zona horaria. [Paquete](https://docs.rs/crate/windows/0.62.2) |
 | `eframe 0.33.3` | MIT OR Apache-2.0 | Ventana, widgets y virtualización egui. [Paquete](https://docs.rs/crate/eframe/0.33.3) |
 | `tracing 0.1.45` | MIT | Emisión de diagnósticos estructurados. [Paquete](https://docs.rs/crate/tracing/0.1.45) |
 | `tracing-subscriber 0.3.24` | MIT | Formato de diagnósticos en stderr. [Paquete](https://docs.rs/crate/tracing-subscriber/0.3.24) |
