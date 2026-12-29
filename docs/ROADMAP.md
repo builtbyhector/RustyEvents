@@ -2,7 +2,8 @@
 
 ## Cimientos
 
-- Consulta local de canales Windows con permisos existentes.
+- Consulta local de uno, varios o todos los canales Windows con permisos existentes.
+- Eventos en directo, agrupación, línea temporal y eventos cercanos.
 - Paginación en ambas direcciones, virtualización de listas y filtros por ID, nivel, proveedor, equipo y fechas.
 - Detalle diferido con mensaje localizado por Windows y XML original.
 - Búsqueda en mensajes con índice local por canal, actualización incremental y límites configurables.
@@ -17,8 +18,8 @@
 
 ## Búsqueda indexada
 
-- Buscar en varios canales a la vez, con orden por fecha.
-- Mostrar el total de coincidencias sin retrasar la primera página.
+- Conservar la cola de indexación al cerrar la aplicación. Los canales que aún no han empezado hay que volver a indexarlos.
+- Buscar en Security con un almacenamiento que conserve los permisos del registro.
 - Medir un canal real de un millón de eventos.
 
 ## Aplazado por decisión del proyecto

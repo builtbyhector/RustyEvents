@@ -210,6 +210,10 @@ impl WinTrace {
             live.paused = !live.paused;
         }
         let (status, color) = match (live.error, live.paused) {
+            // The query usually fails for the same reason and is already explained.
+            (Some(_), _) if matches!(self.page_state, PageState::Failed(_)) => {
+                (String::new(), theme::ERROR)
+            }
             (Some(error), _) => (text::error(error), theme::ERROR),
             (None, true) => (text::live_paused(live.pending.len()), theme::WARNING),
             (None, false) => (text::live_received(live.received), theme::ACCENT),

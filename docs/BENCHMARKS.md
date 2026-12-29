@@ -9,12 +9,13 @@ Usa el mismo equipo, versión de Windows, cuenta, configuración energética, ca
 | Lectura de metadatos | `cargo bench --bench eventlog` | Consulta, lotes, conversión de hasta 512 resúmenes y comprobación de la página siguiente. |
 | Renderizado de mensajes | `WINTRACE_BENCH_PHASE=message` en el entorno y `cargo bench --bench eventlog` | Apertura de recursos del proveedor y `EvtFormatMessage` para el mismo evento. La consulta del handle queda fuera del intervalo. |
 | Última página | `WINTRACE_BENCH_PHASE=deep` en el entorno y `cargo bench --bench eventlog` | Lectura de la página más antigua del canal con el cursor obtenido al recorrerlo. |
+| Recuento completo | `WINTRACE_BENCH_PHASE=analysis` en el entorno y `cargo bench --bench eventlog` | Total, niveles, grupos y línea temporal de todas las coincidencias, sin filtros. |
 | Preparación del índice | `WINTRACE_BENCH_PHASE=documents` en el entorno y `cargo bench --bench eventlog` | Lectura de los últimos 2048 eventos con su mensaje, sin escribir en SQLite. |
 | Indexación FTS5 | `cargo bench --bench fts5` | Inserción de un millón de documentos sintéticos en un índice en disco, en transacciones de 512. La generación queda fuera del intervalo. |
 | Página de búsqueda | Mismo benchmark de FTS5, líneas `fts5_page` | Apertura de la conexión y página de 512 eventos. `first_us` es el tiempo hasta el primer lote y `elapsed_us` hasta completar la página. |
 | Fases de FTS5 | Mismo benchmark de FTS5, líneas `fts5_phase` | Total, recorrido, puntuación y orden por relevancia de todas las coincidencias, que el visor no ejecuta. |
 
-`WINTRACE_BENCH_CHANNEL` selecciona el canal para el benchmark nativo y su valor por defecto es System. Para mensajes, `WINTRACE_BENCH_EVENT_ID` permite elegir un ID de la primera página cuyo proveedor tenga recursos disponibles. `WINTRACE_BENCH_DOCUMENTS` cambia el tamaño de la carga FTS5. Los documentos sintéticos se generan exclusivamente en el benchmark y el visor no los utiliza.
+`WINTRACE_BENCH_CHANNEL` selecciona el canal para el benchmark nativo y su valor por defecto es System. Admite varios canales separados por `;` y `*` para todos los que contienen eventos. Para mensajes, `WINTRACE_BENCH_EVENT_ID` permite elegir un ID de la primera página cuyo proveedor tenga recursos disponibles. `WINTRACE_BENCH_DOCUMENTS` cambia el tamaño de la carga FTS5. Los documentos sintéticos se generan exclusivamente en el benchmark y el visor no los utiliza.
 
 ### Caché fría y caliente
 
@@ -34,6 +35,38 @@ Con `WINTRACE_DEBUG=1`, el visor registra el tiempo desde la entrada en `main` h
 | RAM en reposo | < 50 MB |
 | Ejecutable | < 25 MB |
 | Búsqueda indexada en un millón de eventos | < 100 ms |
+
+## Resultados con varios canales y eventos en directo
+
+Sesión del 29 de diciembre de 2026 en el mismo equipo. Cada fila compara la versión `005a04b` con la actual, alternando los ejecutables. Medianas y rangos de las repeticiones en caliente.
+
+| Operación | Versión anterior | Versión actual |
+|---|---:|---:|
+| 512 resúmenes de System, n = 30 | 12,08 ms (8,61–16,60) | 10,38 ms (8,32–16,42) |
+| Última página de System, n = 30 | 2,85 ms (2,39–4,09) | 3,37 ms (2,36–4,66) |
+| Mensaje de un evento, n = 30 | 0,78 ms (0,62–1,27) | 0,67 ms (0,60–1,10) |
+| 2048 eventos con mensaje, n = 10 | 542 ms (521–571) | 542 ms (528–585) |
+| Arranque hasta los primeros eventos, n = 3 | 411–441 ms | 448–478 ms |
+| Memoria residente en reposo, n = 3 | 71,2–71,5 MB | 77,3–82,9 MB |
+| Memoria privada en reposo, n = 3 | 93,9–94,9 MB | 102,4–103,3 MB |
+| CPU del proceso en los primeros 3 s, n = 3 | 0,64–0,72 s | 2,14–2,39 s |
+| CPU en reposo durante 4 s, n = 3 | 0–16 ms | 0 ms |
+| Ejecutable | 6 990 848 bytes | unos 7,57 MB |
+
+Las lecturas nativas no muestran una regresión apreciable. El arranque es unos 25 ms más lento. La CPU inicial y parte de la memoria adicional proceden del recuento de System y de la consulta del tamaño de cada canal, que se ejecutan después de pedir la primera página.
+
+Una pasada de FTS5 con un millón de documentos dio valores similares en ambas versiones, salvo en el prefijo común, con 565 ms frente a 791 ms. Tres pasadas alternadas de cada versión con 300 000 documentos no lo confirmaron: 53,3–61,6 ms en la anterior y 51,5–62,5 ms en la actual. Se atribuye a la variación del equipo.
+
+| Todos los canales con eventos: 141 canales, 338 744 eventos | Mediana | Rango |
+|---|---:|---:|
+| Primera página | 93,8 ms | 85,8–113,8 ms |
+| Última página, la 662 | 17,6 ms | 16,0–21,6 ms |
+| Recuento completo | 2000 ms | 1931–2065 ms |
+| Recuento completo solo de System, 37 496 eventos | 730 ms | 662–872 ms |
+
+En la ventana, la primera página de todos los canales tardó entre 240 y 435 ms al abrirla por primera vez y unos 107 ms al repetirla. El modo en directo sobre todos los canales usó siete suscripciones, no consumió CPU medible en 20 s sin eventos y ocupó 82 MB residentes. Tras activarlo y desactivarlo seis veces, el proceso mantuvo 396 handles.
+
+Quedan pendientes las ráfagas sostenidas de eventos en directo, un registro real de un millón de eventos y otros equipos.
 
 ## Resultados con índice persistente
 

@@ -44,6 +44,18 @@ El directorio de índices usa una lista de acceso propia y sin herencia: el usua
 
 Un proceso con la misma cuenta puede leer y modificar los índices. Es la misma frontera que Windows aplica al resto del perfil. [Descriptores de canal](https://learn.microsoft.com/en-us/windows/win32/wes/eventmanifestschema-channeltype-complextype) · [Opciones de conexión de SQLite](https://www.sqlite.org/c3ref/c_dbconfig_defensive.html)
 
+## 010 · Mezcla de canales en el visor
+
+**Aceptada.** Una consulta estructurada de Windows admite varios canales, pero no permite situarse por registro en cada uno ni avisa de los que fallan. WinTrace lee cada canal por separado y mezcla los resultados por fecha. Consulta solo los canales con eventos, que en el equipo de pruebas eran 141 de 1256. Leer sus cabezas tardó 91 ms con un hilo y 47 ms con entre cuatro y ocho, así que el límite es ocho.
+
+## 011 · Suscripciones agrupadas
+
+**Aceptada.** El modo en directo usa el modelo de extracción de `EvtSubscribe` con una señal, que no necesita código ejecutado desde hilos de Windows. Una suscripción por canal obligaba a vaciar 467 en cada aviso, con 42 ms de trabajo. En grupos de 64 bastan siete u ocho. La señal nace activada porque Windows solo avisa después de una primera lectura vacía. En ese estado `EvtNext` devuelve `ERROR_INVALID_OPERATION`, que se interpreta como ausencia de eventos. [EvtSubscribe](https://learn.microsoft.com/en-us/windows/win32/api/winevt/nf-winevt-evtsubscribe) · [Suscripción a eventos](https://learn.microsoft.com/en-us/windows/win32/wes/subscribing-to-events)
+
+## 012 · Cifras calculadas en una pasada
+
+**Aceptada.** El total, los niveles, los grupos y la línea temporal salen de un único recorrido posterior a la primera página. Windows no ofrece agregados y calcularlos por separado repetiría la lectura. La altura de las barras sigue la raíz cuadrada del recuento para que un pico no oculte el resto, y el valor exacto aparece al señalarlas.
+
 ## Dependencias directas
 
 | Dependencia resuelta | Licencia declarada | Uso |

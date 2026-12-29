@@ -4,7 +4,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use wintrace::{
         domain::{Cancellation, EventFilter},
         eventlog,
+        indexer::IndexConfig,
         paging::PageRequest,
+        service::EventService,
+        storage::IndexLimits,
     };
 
     let channel = std::env::var("WINTRACE_BENCH_CHANNEL").unwrap_or_else(|_| "System".into());
@@ -61,6 +64,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 );
             }
         }
+        "analysis" => {
+            let (wake, woken) = std::sync::mpsc::channel();
+            let config = IndexConfig {
+                directory: std::env::temp_dir().join("wintrace-bench-unused"),
+                limits: IndexLimits::default(),
+            };
+            let service = EventService::new(config, move || {
+                let _ = wake.send(());
+            })?;
+            for sample in 0..11 {
+                let started = Instant::now();
+                let job = service.analyse(&request);
+                let total = loop {
+                    match job.try_recv() {
+                        Ok(analysis) if analysis.as_ref().is_ok_and(|it| !it.complete) => {}
+                        Ok(analysis) => break analysis?.total,
+                        Err(_) => woken.recv()?,
+                    }
+                };
+                println!(
+                    "analysis sample={sample} events={total} elapsed_us={}",
+                    started.elapsed().as_micros()
+                );
+            }
+        }
         "documents" => {
             for sample in 0..11 {
                 let started = Instant::now();
@@ -99,7 +127,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             })??;
         }
         _ => {
-            return Err("WINTRACE_BENCH_PHASE must be metadata, deep, documents or message".into());
+            return Err(
+                "WINTRACE_BENCH_PHASE must be metadata, deep, analysis, documents or message"
+                    .into(),
+            );
         }
     }
     Ok(())
