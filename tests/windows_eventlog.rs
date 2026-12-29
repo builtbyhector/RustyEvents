@@ -12,9 +12,10 @@ use std::{
 
 use wintrace::{
     domain::{Cancellation, ErrorKind, EventFilter, EventSummary, TraceError},
-    eventlog::{self, PAGE_SIZE, PRIMARY_CHANNELS, PageEdges, PageRequest},
+    eventlog::{self, PRIMARY_CHANNELS},
     indexer::{IndexConfig, IndexState},
-    service::{EventService, PageUpdate},
+    paging::{PAGE_SIZE, PageEdges, PageRequest},
+    service::{EventService, LiveUpdate, PageUpdate, Request},
     storage::IndexLimits,
 };
 
@@ -38,7 +39,7 @@ fn enumerates_real_channels_and_reads_with_existing_permissions() {
                 .iter()
                 .any(|name| name.eq_ignore_ascii_case(channel))
         );
-        let result = read(&PageRequest::first(channel, EventFilter::default()));
+        let result = read(&PageRequest::first([channel], EventFilter::default()));
         match result {
             Ok((rows, _)) => {
                 assert!(
@@ -57,7 +58,7 @@ fn enumerates_real_channels_and_reads_with_existing_permissions() {
 
 #[test]
 fn reads_system_details_and_applies_native_filters() {
-    let first = PageRequest::first("System", EventFilter::default());
+    let first = PageRequest::first(["System"], EventFilter::default());
     let (rows, _) = read(&first).unwrap();
     let event = rows
         .first()
@@ -68,7 +69,7 @@ fn reads_system_details_and_applies_native_filters() {
         level: event.level,
         ..Default::default()
     };
-    let (filtered, _) = read(&PageRequest::first("System", filter.clone())).unwrap();
+    let (filtered, _) = read(&PageRequest::first(["System"], filter.clone())).unwrap();
     assert!(filtered.iter().any(|row| row == event));
     assert!(
         filtered
@@ -79,7 +80,7 @@ fn reads_system_details_and_applies_native_filters() {
         assert!(filtered.iter().all(|row| row.level == Some(level)));
     }
 
-    let (xml, message) = eventlog::with_event("System", event, &Cancellation::default(), |view| {
+    let (xml, message) = eventlog::with_event(event, &Cancellation::default(), |view| {
         (view.xml(), view.message())
     })
     .unwrap();
@@ -96,12 +97,16 @@ fn reads_system_details_and_applies_native_filters() {
 }
 
 #[test]
-fn pages_in_both_directions_without_overlap() {
-    let first = PageRequest::first("System", EventFilter::default());
+fn pages_do_not_overlap_and_can_be_repeated() {
+    let first = PageRequest::first(["System"], EventFilter::default());
     let (newest, edges) = read(&first).unwrap();
+    assert_eq!(
+        read(&first.resume(&edges.start.unwrap())).unwrap().0,
+        newest
+    );
     if let Some(older) = edges.older {
         assert_eq!(newest.len(), PAGE_SIZE);
-        let (previous, edges) = read(&first.resume(older)).unwrap();
+        let (previous, _) = read(&first.resume(&older)).unwrap();
         let boundary = newest.last().unwrap().record_id;
         assert!(previous.first().unwrap().record_id < boundary);
         assert!(
@@ -109,15 +114,45 @@ fn pages_in_both_directions_without_overlap() {
                 .windows(2)
                 .all(|pair| pair[0].record_id > pair[1].record_id)
         );
-        let (mut back, _) = read(&first.resume(edges.newer.unwrap())).unwrap();
-        back.reverse();
-        assert_eq!(back, newest);
+        assert_eq!(read(&first.resume(&older)).unwrap().0, previous);
+    }
+}
+
+#[test]
+fn merges_channels_by_time_and_reports_the_ones_it_cannot_read() {
+    let missing = "WinTrace/Nonexistent-Channel";
+    let first = PageRequest::first(["System", "Application", missing], EventFilter::default());
+    let (mut rows, edges) = read(&first).unwrap();
+    assert_eq!(edges.failures.len(), 1);
+    assert_eq!(&*edges.failures[0].0, missing);
+    if let Some(older) = edges.older {
+        rows.extend(read(&first.resume(&older)).unwrap().0);
+    }
+    for channel in ["System", "Application"] {
+        let merged: Vec<_> = rows.iter().filter(|row| &*row.channel == channel).collect();
+        let (alone, _) = read(&PageRequest::first([channel], EventFilter::default())).unwrap();
+        // The merged pages hold the newest events of each channel, without gaps. Events
+        // raised between the two reads only appear in the second one.
+        let skipped = alone
+            .iter()
+            .take_while(|event| merged.first().is_some_and(|row| **row != **event))
+            .count();
+        assert!(skipped < 50, "{channel}");
+        assert!(merged.iter().zip(&alone[skipped..]).all(|(a, b)| *a == b));
+    }
+    for pair in rows.windows(2) {
+        // Within a channel the record order prevails if the clock was changed.
+        assert!(
+            pair[0].channel == pair[1].channel
+                || pair[0].time.map(|time| time.filetime())
+                    >= pair[1].time.map(|time| time.filetime())
+        );
     }
 }
 
 #[test]
 fn filtered_pages_match_a_local_evaluation_in_both_directions() {
-    let everything = PageRequest::first("System", EventFilter::default());
+    let everything = PageRequest::first(["System"], EventFilter::default());
     let (rows, _) = read(&everything).unwrap();
     // The most frequent provider of the first page is likely to span several pages.
     let provider = rows
@@ -137,7 +172,7 @@ fn filtered_pages_match_a_local_evaluation_in_both_directions() {
         until: Some(newest),
         ..filter.clone()
     };
-    let (found, _) = read(&PageRequest::first("System", bounded)).unwrap();
+    let (found, _) = read(&PageRequest::first(["System"], bounded)).unwrap();
     let last = rows.last().unwrap().record_id;
     let within = |event: &&EventSummary| {
         event.provider.eq_ignore_ascii_case(provider)
@@ -156,14 +191,12 @@ fn filtered_pages_match_a_local_evaluation_in_both_directions() {
     );
     assert!(found.iter().all(|event| within(&event)));
 
-    let first = PageRequest::first("System", filter);
+    let first = PageRequest::first(["System"], filter);
     let (page, edges) = read(&first).unwrap();
     if let Some(older) = edges.older {
-        let (older, edges) = read(&first.resume(older)).unwrap();
+        let (older, edges) = read(&first.resume(&older)).unwrap();
         assert!(older[0].record_id < page.last().unwrap().record_id);
-        let (mut back, _) = read(&first.resume(edges.newer.unwrap())).unwrap();
-        back.reverse();
-        assert_eq!(back, page);
+        assert_eq!(read(&first.resume(&edges.start.unwrap())).unwrap().0, older);
     }
 }
 
@@ -194,14 +227,13 @@ fn indexes_a_real_channel_searches_it_and_deletes_it() {
     assert!((1..=300).contains(&count));
 
     // Any word of a recent message must find that event, with the same properties.
-    let (rows, _) = read(&PageRequest::first("System", EventFilter::default())).unwrap();
+    let (rows, _) = read(&PageRequest::first(["System"], EventFilter::default())).unwrap();
     let (event, word) = rows
         .iter()
         .take(100)
         .find_map(|event| {
-            let message = eventlog::with_event("System", event, &Cancellation::default(), |view| {
-                view.message()
-            });
+            let message =
+                eventlog::with_event(event, &Cancellation::default(), |view| view.message());
             let message = message.ok()?.ok()?;
             let word = message
                 .split(|character: char| !character.is_alphanumeric())
@@ -210,7 +242,7 @@ fn indexes_a_real_channel_searches_it_and_deletes_it() {
         })
         .expect("System must contain a recent event with a message for this test");
     let request = PageRequest::first(
-        "System",
+        ["System"],
         EventFilter {
             text: Some(word),
             event_id: Some(event.event_id),
@@ -218,23 +250,33 @@ fn indexes_a_real_channel_searches_it_and_deletes_it() {
             ..Default::default()
         },
     );
-    let page = service.page(request);
+    let page = service.page(request.clone());
     let mut found = Vec::new();
-    loop {
-        match page.try_recv() {
-            Ok(Ok(PageUpdate::Batch(batch))) => found.extend(batch),
-            Ok(Ok(PageUpdate::Finished(_))) => break,
-            Ok(Err(error)) => panic!("{error}"),
-            Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(5)),
-            Err(TryRecvError::Disconnected) => panic!("search ended without a result"),
-        }
-        assert!(Instant::now() < deadline);
+    while let PageUpdate::Batch(batch) = receive(&page, deadline) {
+        found.extend(batch);
     }
     assert!(found.contains(&event));
     assert!(
         found
             .iter()
             .all(|row| row.event_id == event.event_id && row.provider == event.provider)
+    );
+
+    let analysis = service.analyse(&request);
+    let figures = loop {
+        let figures = receive(&analysis, deadline);
+        if figures.complete {
+            break figures;
+        }
+    };
+    assert_eq!(figures.total, found.len() as u64);
+    assert_eq!(
+        figures
+            .groups
+            .values()
+            .map(|group| group.count)
+            .sum::<u64>(),
+        figures.total
     );
 
     // Only this user, administrators and the system can open the files.
@@ -275,13 +317,13 @@ fn indexes_a_real_channel_searches_it_and_deletes_it() {
 
 #[test]
 fn rejects_unknown_channels_and_stops_publishing_after_cancellation() {
-    let request = PageRequest::first("WinTrace/Nonexistent-Channel", EventFilter::default());
+    let request = PageRequest::first(["WinTrace/Nonexistent-Channel"], EventFilter::default());
     let error = read(&request).unwrap_err();
     assert_eq!(error.kind, ErrorKind::ChannelNotFound);
     assert!(error.hresult.is_some());
 
     let cancel = Cancellation::default();
-    let request = PageRequest::first("System", EventFilter::default());
+    let request = PageRequest::first(["System"], EventFilter::default());
     let mut batches = 0;
     let result = eventlog::read_page(&request, &cancel, |_| {
         batches += 1;
@@ -290,4 +332,60 @@ fn rejects_unknown_channels_and_stops_publishing_after_cancellation() {
     });
     assert_eq!(batches, 1);
     assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+}
+
+#[test]
+fn receives_new_events_that_match_the_filter_until_it_is_dropped() {
+    let config = IndexConfig {
+        directory: std::env::temp_dir().join("wintrace-live-unused"),
+        limits: IndexLimits::default(),
+    };
+    let service = EventService::new(config, || {}).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let channels = [
+        "System",
+        "Windows PowerShell",
+        "WinTrace/Nonexistent-Channel",
+    ];
+    // Windows PowerShell logs its own start with this word in every language.
+    let filter = EventFilter {
+        text: Some("HostApplication".into()),
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        let live = service
+            .live(channels.map(Into::into).to_vec(), filter.clone())
+            .unwrap();
+        let LiveUpdate::Started(failures) = receive(&live, deadline) else {
+            panic!("events before the start of the subscription");
+        };
+        assert_eq!(failures.len(), 1);
+        let status = Command::new("powershell")
+            .args(["-NoProfile", "-Command", "exit"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let LiveUpdate::Events(events) = receive(&live, deadline) else {
+            panic!("the subscription started twice");
+        };
+        assert!(
+            events
+                .iter()
+                .all(|event| &*event.channel == "Windows PowerShell")
+        );
+        let detail = receive(&service.detail(events[0].clone()), deadline);
+        assert!(detail.message.unwrap().contains("HostApplication"));
+        // The next iteration only starts if dropping this request wakes the worker.
+    }
+}
+
+fn receive<T>(request: &Request<T>, deadline: Instant) -> T {
+    loop {
+        match request.try_recv() {
+            Ok(result) => return result.unwrap(),
+            Err(TryRecvError::Empty) => thread::sleep(Duration::from_millis(5)),
+            Err(TryRecvError::Disconnected) => panic!("operation ended without a result"),
+        }
+        assert!(Instant::now() < deadline, "operation did not finish");
+    }
 }

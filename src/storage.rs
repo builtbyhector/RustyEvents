@@ -3,7 +3,7 @@
 //! The file holds the summaries and an inverted word index. Message text is
 //! tokenized and discarded, so details always come from the live channel.
 
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use rusqlite::{
     Connection, ErrorCode, OpenFlags, OptionalExtension, Row, config::DbConfig, params,
@@ -13,12 +13,11 @@ use crate::{
     domain::{
         Cancellation, ErrorKind, EventFilter, EventSummary, EventTime, IndexDocument, TraceError,
     },
-    eventlog::{PAGE_SIZE, PageEdges, PageRequest},
+    paging::{BATCH_SIZE, Publish},
 };
 
 const SCHEMA_VERSION: i64 = 1;
 const PAGE_BYTES: u64 = 4096;
-const BATCH_SIZE: usize = 64;
 /// SQLite instructions between cancellation checks.
 const PROGRESS_STEPS: i32 = 1000;
 const SCHEMA: &str = "
@@ -33,6 +32,11 @@ const SCHEMA: &str = "
         message, facets, content='', contentless_delete=1,
         tokenize='unicode61 remove_diacritics 2');
     PRAGMA user_version = 1;";
+/// Same tokenizer as `SCHEMA`, so live and indexed searches accept the same events.
+const MATCHER_SCHEMA: &str = "
+    PRAGMA temp_store = MEMORY;
+    CREATE VIRTUAL TABLE search USING fts5(
+        message, tokenize='unicode61 remove_diacritics 2');";
 const COLUMNS: &str = "events.id, events.event_id, p.name, events.level, events.time, c.name";
 const NAMES: &str = "CROSS JOIN names p ON p.id = events.provider
     CROSS JOIN names c ON c.id = events.computer";
@@ -60,13 +64,14 @@ impl Default for IndexLimits {
 
 /// An open index. Record IDs of its channel identify the events.
 pub struct SearchIndex {
+    channel: Arc<str>,
     connection: Connection,
 }
 
 impl SearchIndex {
     /// Opens the index for writing. Creates it, or empties it if its format is obsolete.
-    pub fn create(path: &Path, limits: IndexLimits) -> Result<Self, TraceError> {
-        let mut index = Self::connect(path, limits, OpenFlags::SQLITE_OPEN_CREATE)?;
+    pub fn create(path: &Path, channel: Arc<str>, limits: IndexLimits) -> Result<Self, TraceError> {
+        let mut index = Self::connect(path, channel, limits, OpenFlags::SQLITE_OPEN_CREATE)?;
         index
             .connection
             .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
@@ -78,15 +83,20 @@ impl SearchIndex {
     }
 
     /// Opens an existing index for searching.
-    pub fn open(path: &Path, limits: IndexLimits) -> Result<Self, TraceError> {
-        let index = Self::connect(path, limits, OpenFlags::empty())?;
+    pub fn open(path: &Path, channel: Arc<str>, limits: IndexLimits) -> Result<Self, TraceError> {
+        let index = Self::connect(path, channel, limits, OpenFlags::empty())?;
         if index.version()? != SCHEMA_VERSION {
             return Err(error(ErrorKind::Storage, "index format is not current"));
         }
         Ok(index)
     }
 
-    fn connect(path: &Path, limits: IndexLimits, extra: OpenFlags) -> Result<Self, TraceError> {
+    fn connect(
+        path: &Path,
+        channel: Arc<str>,
+        limits: IndexLimits,
+        extra: OpenFlags,
+    ) -> Result<Self, TraceError> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX | extra;
         let connection = Connection::open_with_flags(path, flags).map_err(storage)?;
         // The file is data. Its schema must not run functions or bypass the FTS5 tables.
@@ -105,7 +115,10 @@ impl SearchIndex {
                 (limits.max_bytes / PAGE_BYTES).clamp(1, u64::from(u32::MAX - 1)),
             ))
             .map_err(storage)?;
-        Ok(Self { connection })
+        Ok(Self {
+            channel,
+            connection,
+        })
     }
 
     fn version(&self) -> Result<i64, TraceError> {
@@ -137,7 +150,7 @@ impl SearchIndex {
             .query_row(
                 &format!("SELECT {COLUMNS} FROM events {NAMES} ORDER BY events.id DESC LIMIT 1"),
                 [],
-                summary,
+                |row| self.summary(row),
             )
             .optional()
             .map_err(storage)
@@ -224,37 +237,36 @@ impl SearchIndex {
         transaction.commit().map_err(storage)
     }
 
-    /// Reads one page of matches, with the order and batches of the native query.
+    /// Reads up to `limit` matches, with the order and batches of the native query.
     ///
-    /// Newest-first order lets SQLite stop at the end of the page. Ranking by
-    /// relevance would have to score every match before returning the first.
+    /// Newest-first order lets SQLite stop at the limit. Ranking by relevance
+    /// would have to score every match before returning the first.
     pub fn search(
         &self,
-        request: &PageRequest,
+        next: Option<u64>,
+        filter: &EventFilter,
+        limit: usize,
         cancel: &Cancellation,
-        mut publish: impl FnMut(Vec<EventSummary>) -> Result<(), TraceError>,
-    ) -> Result<PageEdges, TraceError> {
+        publish: Publish<'_>,
+    ) -> Result<(), TraceError> {
         cancel.check()?;
         let signal = cancel.clone();
         self.connection
             .progress_handler(PROGRESS_STEPS, Some(move || signal.is_cancelled()))
             .map_err(storage)?;
         let failed = |error| cancel.check().err().unwrap_or_else(|| storage(error));
-        let filter = request.filter();
         let Some(expression) = self.expression(filter)? else {
-            return Ok(PageEdges::default());
+            return Ok(());
         };
-        let Some((low, high)) = self.record_range(request).map_err(failed)? else {
-            return Ok(PageEdges::default());
+        let Some((low, high)) = self.record_range(next, filter).map_err(failed)? else {
+            return Ok(());
         };
         // CROSS JOIN keeps the word index as the outer loop, already in record order.
         let sql = format!(
             "SELECT {COLUMNS} FROM search CROSS JOIN events ON events.id = search.rowid {NAMES}
              WHERE search MATCH ?1 AND search.rowid BETWEEN ?2 AND ?3
                AND (?4 IS NULL OR events.time >= ?4) AND (?5 IS NULL OR events.time < ?5)
-             ORDER BY search.rowid {} LIMIT {}",
-            if request.ascending() { "ASC" } else { "DESC" },
-            PAGE_SIZE + 1
+             ORDER BY search.rowid DESC LIMIT ?6"
         );
         let mut statement = self.connection.prepare(&sql).map_err(failed)?;
         let mut rows = statement
@@ -264,40 +276,43 @@ impl SearchIndex {
                 high,
                 filter.from.map(|time| time.filetime() as i64),
                 filter.until.map(|time| time.filetime() as i64),
+                i64::try_from(limit).unwrap_or(i64::MAX),
             ])
             .map_err(failed)?;
         let mut batch = Vec::with_capacity(BATCH_SIZE);
-        let (mut first, mut last, mut total) = (None, None, 0);
         while let Some(row) = rows.next().map_err(failed)? {
-            if total == PAGE_SIZE {
-                publish(batch)?;
-                return Ok(request.edges(first.zip(last), true));
-            }
-            let event = summary(row).map_err(storage)?;
-            first.get_or_insert(event.record_id);
-            last = Some(event.record_id);
-            total += 1;
+            batch.push(self.summary(row).map_err(storage)?);
             if batch.len() == BATCH_SIZE {
                 publish(std::mem::replace(
                     &mut batch,
                     Vec::with_capacity(BATCH_SIZE),
                 ))?;
             }
-            batch.push(event);
         }
-        if !batch.is_empty() {
-            publish(batch)?;
+        if batch.is_empty() {
+            Ok(())
+        } else {
+            publish(batch)
         }
-        Ok(request.edges(first.zip(last), false))
+    }
+
+    fn summary(&self, row: &Row<'_>) -> rusqlite::Result<EventSummary> {
+        Ok(EventSummary {
+            channel: self.channel.clone(),
+            record_id: row.get::<_, i64>(0)? as u64,
+            event_id: row.get(1)?,
+            provider: row.get(2)?,
+            level: row.get(3)?,
+            time: row
+                .get::<_, Option<i64>>(4)?
+                .and_then(|ticks| EventTime::from_filetime(ticks as u64)),
+            computer: row.get(5)?,
+        })
     }
 
     /// Combines the words with facet tokens, so rare facets narrow common words.
     fn expression(&self, filter: &EventFilter) -> Result<Option<String>, TraceError> {
-        let mut expression = format!(
-            "message : ({})",
-            match_words(filter.text.as_deref().unwrap_or_default())
-                .ok_or_else(|| error(ErrorKind::InvalidSearch, "search has no words"))?
-        );
+        let mut expression = message_expression(filter.text.as_deref().unwrap_or_default())?;
         let mut facets = Vec::new();
         facets.extend(filter.event_id.map(|id| format!("e{id}")));
         facets.extend(filter.level.map(|level| format!("l{level}")));
@@ -326,28 +341,33 @@ impl SearchIndex {
         Ok(Some(expression))
     }
 
-    /// Narrows the cursor's range to the records inside the time filter.
+    /// Bounds the scan to the records inside the time filter.
     ///
     /// Clock changes can disorder times, so this only bounds the scan and each
     /// row is still checked. Record order needs no additional index: each walk
     /// ends at the first match, after the records that the search will skip.
-    fn record_range(&self, request: &PageRequest) -> rusqlite::Result<Option<(i64, i64)>> {
+    fn record_range(
+        &self,
+        next: Option<u64>,
+        filter: &EventFilter,
+    ) -> rusqlite::Result<Option<(i64, i64)>> {
         let edge = |time: EventTime, sql| {
             self.connection
                 .query_row(sql, [time.filetime() as i64], |row| row.get::<_, i64>(0))
                 .optional()
         };
-        let (low, high) = request.record_range();
-        let clamp = |id| i64::try_from(id).unwrap_or(i64::MAX);
-        let (mut low, mut high) = (clamp(low), clamp(high));
-        if let Some(from) = request.filter().from {
+        let mut low = 0;
+        let mut high = next
+            .and_then(|id| i64::try_from(id).ok())
+            .unwrap_or(i64::MAX);
+        if let Some(from) = filter.from {
             let sql = "SELECT id FROM events WHERE time >= ?1 ORDER BY id LIMIT 1";
             let Some(first) = edge(from, sql)? else {
                 return Ok(None);
             };
-            low = low.max(first);
+            low = first;
         }
-        if let Some(until) = request.filter().until {
+        if let Some(until) = filter.until {
             let sql = "SELECT id FROM events WHERE time < ?1 ORDER BY id DESC LIMIT 1";
             let Some(last) = edge(until, sql)? else {
                 return Ok(None);
@@ -383,17 +403,55 @@ fn match_words(input: &str) -> Option<String> {
     (!words.is_empty()).then(|| words.join(" AND "))
 }
 
-fn summary(row: &Row<'_>) -> rusqlite::Result<EventSummary> {
-    Ok(EventSummary {
-        record_id: row.get::<_, i64>(0)? as u64,
-        event_id: row.get(1)?,
-        provider: row.get(2)?,
-        level: row.get(3)?,
-        time: row
-            .get::<_, Option<i64>>(4)?
-            .and_then(|ticks| EventTime::from_filetime(ticks as u64)),
-        computer: row.get(5)?,
-    })
+fn message_expression(text: &str) -> Result<String, TraceError> {
+    match_words(text)
+        .map(|words| format!("message : ({words})"))
+        .ok_or_else(|| error(ErrorKind::InvalidSearch, "search has no words"))
+}
+
+/// Applies a text search to events that are not indexed, in memory.
+pub(crate) struct TextMatcher {
+    connection: Connection,
+    expression: String,
+}
+
+impl TextMatcher {
+    pub(crate) fn new(text: &str) -> Result<Self, TraceError> {
+        let connection = Connection::open_in_memory().map_err(storage)?;
+        connection.execute_batch(MATCHER_SCHEMA).map_err(storage)?;
+        Ok(Self {
+            connection,
+            expression: message_expression(text)?,
+        })
+    }
+
+    /// Returns the matching events in their original order.
+    pub(crate) fn retain(
+        &mut self,
+        documents: Vec<IndexDocument>,
+    ) -> Result<Vec<EventSummary>, TraceError> {
+        // Rolling back discards the messages, so nothing accumulates.
+        let transaction = self.connection.transaction().map_err(storage)?;
+        let run = || {
+            let mut insert =
+                transaction.prepare_cached("INSERT INTO search(rowid, message) VALUES (?1, ?2)")?;
+            for (index, document) in documents.iter().enumerate() {
+                insert.execute(params![index as i64, document.text])?;
+            }
+            transaction
+                .prepare_cached("SELECT rowid FROM search WHERE search MATCH ?1 ORDER BY rowid")?
+                .query_map([&self.expression], |row| row.get::<_, i64>(0))?
+                .collect::<Result<Vec<_>, _>>()
+        };
+        let matches = run().map_err(storage)?;
+        transaction.rollback().map_err(storage)?;
+        Ok(documents
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| matches.binary_search(&(*index as i64)).is_ok())
+            .map(|(_, document)| document.summary)
+            .collect())
+    }
 }
 
 fn error(kind: ErrorKind, context: &'static str) -> TraceError {
@@ -418,6 +476,7 @@ fn storage(source: rusqlite::Error) -> TraceError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paging::{self, PAGE_SIZE, PageEdges, PageRequest, Source};
     use std::path::PathBuf;
 
     struct TempIndex(PathBuf);
@@ -430,7 +489,7 @@ mod tests {
         }
 
         fn create(&self, limits: IndexLimits) -> SearchIndex {
-            SearchIndex::create(&self.0, limits).unwrap()
+            SearchIndex::create(&self.0, "Test".into(), limits).unwrap()
         }
     }
 
@@ -447,6 +506,7 @@ mod tests {
     fn document(id: u64, text: &str) -> IndexDocument {
         IndexDocument {
             summary: EventSummary {
+                channel: "Test".into(),
                 record_id: id,
                 event_id: (id % 7) as u16,
                 provider: if id.is_multiple_of(2) {
@@ -465,14 +525,23 @@ mod tests {
 
     fn page(index: &SearchIndex, request: &PageRequest) -> (Vec<u64>, PageEdges) {
         let mut ids = Vec::new();
-        let edges = index
-            .search(request, &Cancellation::default(), |batch| {
-                assert!((1..=BATCH_SIZE).contains(&batch.len()));
-                ids.extend(batch.iter().map(|event| event.record_id));
-                Ok(())
-            })
-            .unwrap();
+        let cancel = Cancellation::default();
+        let path = path_of(index);
+        let fetch = |source: &Source, limit: usize, publish: Publish<'_>| {
+            let index = SearchIndex::open(&path, "Test".into(), IndexLimits::default())?;
+            index.search(source.next, request.filter(), limit, &cancel, publish)
+        };
+        let edges = paging::read_page(request, &cancel, &fetch, &mut |batch| {
+            assert!((1..=BATCH_SIZE).contains(&batch.len()));
+            ids.extend(batch.iter().map(|event| event.record_id));
+            Ok(())
+        })
+        .unwrap();
         (ids, edges)
+    }
+
+    fn path_of(index: &SearchIndex) -> PathBuf {
+        index.connection.path().unwrap().into()
     }
 
     fn find(index: &SearchIndex, text: &str) -> Vec<u64> {
@@ -480,7 +549,7 @@ mod tests {
             text: Some(text.into()),
             ..Default::default()
         };
-        page(index, &PageRequest::first("Test", filter)).0
+        page(index, &PageRequest::first(["Test"], filter)).0
     }
 
     #[test]
@@ -507,14 +576,11 @@ mod tests {
         assert_eq!(find(&index, "facets:e2) OR (service"), [0u64; 0]);
         assert_eq!(find(&index, "e2"), [3]);
         assert_eq!(find(&index, "p1"), [0u64; 0]);
-        let request = PageRequest::first(
-            "Test",
-            EventFilter {
-                text: Some(" !* \" ".into()),
-                ..Default::default()
-            },
-        );
-        let result = index.search(&request, &Cancellation::default(), |_| Ok(()));
+        let nothing = EventFilter {
+            text: Some(" !* \" ".into()),
+            ..Default::default()
+        };
+        let result = index.search(None, &nothing, 1, &Cancellation::default(), &mut |_| Ok(()));
         assert_eq!(result.unwrap_err().kind, ErrorKind::InvalidSearch);
     }
 
@@ -523,22 +589,19 @@ mod tests {
         let file = TempIndex::new("pages");
         let mut index = file.create(IndexLimits::default());
         let documents: Vec<_> = (1..=1500).map(|id| document(id, "common")).collect();
+        assert_eq!(PAGE_SIZE, 512);
         index.append(&documents).unwrap();
         let filter = EventFilter {
             text: Some("common".into()),
             ..Default::default()
         };
-        let first = PageRequest::first("Test", filter.clone());
+        let first = PageRequest::first(["Test"], filter.clone());
         let (newest, edges) = page(&index, &first);
         assert_eq!(newest, (989..=1500).rev().collect::<Vec<_>>());
-        assert!(edges.newer.is_none());
-        let (middle, edges) = page(&index, &first.resume(edges.older.unwrap()));
+        let (middle, edges) = page(&index, &first.resume(&edges.older.unwrap()));
         assert_eq!(middle, (477..=988).rev().collect::<Vec<_>>());
-        let (mut back, back_edges) = page(&index, &first.resume(edges.newer.unwrap()));
-        back.reverse();
-        assert_eq!(back, newest);
-        assert!(back_edges.newer.is_none());
-        let (oldest, edges) = page(&index, &first.resume(edges.older.unwrap()));
+        assert_eq!(page(&index, &first.resume(&edges.start.unwrap())).0, middle);
+        let (oldest, edges) = page(&index, &first.resume(&edges.older.unwrap()));
         assert_eq!(oldest, (1..=476).rev().collect::<Vec<_>>());
         assert!(edges.older.is_none());
 
@@ -555,20 +618,40 @@ mod tests {
             .rev()
             .filter(|id| id % 7 == 3 && id % 3 != 0 && id % 2 == 0)
             .collect();
-        let request = PageRequest::first("Test", filter.clone());
+        let request = PageRequest::first(["Test"], filter.clone());
         assert_eq!(page(&index, &request).0, expected);
         let unknown = EventFilter {
             provider: Some("Unknown".into()),
             ..filter
         };
-        assert_eq!(
-            page(&index, &PageRequest::first("Test", unknown)),
-            (vec![], PageEdges::default())
-        );
+        let (rows, edges) = page(&index, &PageRequest::first(["Test"], unknown));
+        assert!(rows.is_empty() && edges.older.is_none());
         let cancel = Cancellation::default();
         cancel.cancel();
-        let result = index.search(&first, &cancel, |_| Ok(()));
+        let result = index.search(None, first.filter(), 1, &cancel, &mut |_| Ok(()));
         assert_eq!(result.unwrap_err().kind, ErrorKind::Cancelled);
+    }
+
+    #[test]
+    fn live_events_match_like_indexed_ones_without_accumulating() {
+        let documents = vec![
+            document(1, "Conexión iniciada"),
+            document(2, "Service stopped"),
+            document(3, "Conexion cerrada"),
+        ];
+        let mut matcher = TextMatcher::new("CONEXIÓN").unwrap();
+        for _ in 0..2 {
+            let found = matcher.retain(documents.clone()).unwrap();
+            assert_eq!(
+                found
+                    .iter()
+                    .map(|event| event.record_id)
+                    .collect::<Vec<_>>(),
+                [1, 3]
+            );
+        }
+        assert!(matcher.retain(Vec::new()).unwrap().is_empty());
+        assert!(TextMatcher::new("!").is_err());
     }
 
     #[test]

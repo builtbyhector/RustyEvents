@@ -6,11 +6,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 /// One log entry's system properties, independent of its formatted message.
 ///
-/// The channel is supplied by the surrounding query. A record ID is scoped to
-/// that channel and can be reused after the log is cleared externally.
+/// A record ID is scoped to its channel and can be reused after the log is
+/// cleared externally.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EventSummary {
-    /// Record number within the queried channel.
+    /// Channel that was queried. Forwarded events name another one in their XML.
+    pub channel: Arc<str>,
+    /// Record number within the channel.
     pub record_id: u64,
     /// Event identifier assigned by the publisher.
     pub event_id: u16,
@@ -186,6 +188,8 @@ pub enum ErrorKind {
     InvalidSearch,
     /// An index would expose the channel to more readers than Windows does.
     IndexForbidden,
+    /// The channel has no index that can answer a text search yet.
+    NotIndexed,
     /// The local index could not be read or written.
     Storage,
     /// The local index reached its configured size limit.

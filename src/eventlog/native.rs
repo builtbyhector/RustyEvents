@@ -8,17 +8,26 @@ use std::{
     mem::size_of,
     rc::Rc,
     slice,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use windows::{
-    Win32::{Foundation::*, System::EventLog::*},
+    Win32::{
+        Foundation::*,
+        System::{
+            EventLog::*,
+            Threading::{CreateEventW, INFINITE, ResetEvent, SetEvent, WaitForSingleObject},
+        },
+    },
     core::{Error, HRESULT, PCWSTR},
 };
 
-use crate::domain::{Cancellation, ErrorKind, EventSummary, EventTime, TraceError};
+use crate::{
+    domain::{Cancellation, ErrorKind, EventSummary, EventTime, TraceError},
+    paging::BATCH_SIZE,
+};
 
-pub(super) const BATCH_SIZE: usize = 64;
 const MAX_BUFFER_BYTES: usize = 1024 * 1024;
 const NEXT_TIMEOUT_MS: u32 = 250;
 /// Publisher handles map message resources, so an indexing run keeps a bounded set.
@@ -187,37 +196,52 @@ pub(super) fn extent(channel: &str) -> Result<(u64, u64), TraceError> {
     ))
 }
 
-/// Returns the channel's access descriptor in SDDL form.
-pub(super) fn channel_access(channel: &str) -> Result<String, TraceError> {
+/// Configuration of a channel that decides how it can be used.
+pub(super) struct ChannelConfig {
+    /// Access descriptor in SDDL form.
+    pub(super) access: String,
+    /// Windows keeps a readable log that also admits subscriptions.
+    pub(super) recorded: bool,
+}
+
+pub(super) fn channel_config(channel: &str) -> Result<ChannelConfig, TraceError> {
     let operation = "EvtGetChannelConfigProperty";
     let name = input_wide(channel, "EvtOpenChannelConfig")?;
     // SAFETY: local session, NUL-terminated name and reserved flags.
     let config = unsafe { EvtOpenChannelConfig(None, PCWSTR(name.as_ptr()), 0) }
         .map(Handle::new)
         .map_err(|error| failure("EvtOpenChannelConfig", error))?;
-    // The call writes an aligned EVT_VARIANT followed by the string it points to.
+    // Each call writes an aligned EVT_VARIANT followed by any string it points to.
     let mut buffer = vec![0u64; 512];
     let bytes = buffer.len() * size_of::<u64>();
-    let mut used = 0;
-    // SAFETY: the handle is live and the aligned allocation is writable for `bytes`.
-    unsafe {
-        EvtGetChannelConfigProperty(
-            config.0,
-            EvtChannelConfigAccess,
-            0,
-            bytes as u32,
-            Some(buffer.as_mut_ptr().cast()),
-            &mut used,
-        )
-    }
-    .map_err(|error| failure(operation, error))?;
-    // SAFETY: the successful call initialized one variant at the start of the allocation.
-    let value = unsafe { &*buffer.as_ptr().cast::<EVT_VARIANT>() };
-    if value.Type != EvtVarTypeString.0 as u32 {
-        return Err(invalid(operation, "unexpected channel property type"));
-    }
-    // SAFETY: the tag was checked, so StringVal is the initialized member.
-    let string = unsafe { value.Anonymous.StringVal };
+    let mut property = |id, kind: EVT_VARIANT_TYPE| {
+        let mut used = 0;
+        // SAFETY: the handle is live and the aligned allocation is writable for `bytes`.
+        unsafe {
+            EvtGetChannelConfigProperty(
+                config.0,
+                id,
+                0,
+                bytes as u32,
+                Some(buffer.as_mut_ptr().cast()),
+                &mut used,
+            )
+        }
+        .map_err(|error| failure(operation, error))?;
+        // SAFETY: the successful call initialized one variant at the start of the allocation.
+        let value = unsafe { buffer.as_ptr().cast::<EVT_VARIANT>().read() };
+        if value.Type == kind.0 as u32 {
+            Ok(value.Anonymous)
+        } else {
+            Err(invalid(operation, "unexpected channel property type"))
+        }
+    };
+    let kind = property(EvtChannelConfigType, EvtVarTypeUInt32)?;
+    let enabled = property(EvtChannelConfigEnabled, EvtVarTypeBoolean)?;
+    let access = property(EvtChannelConfigAccess, EvtVarTypeString)?;
+    // SAFETY: each member matches its checked tag. The string stays in the buffer,
+    // because no other property is read after it.
+    let (kind, enabled, string) = unsafe { (kind.UInt32Val, enabled.BooleanVal, access.StringVal) };
     let offset = (string.0 as usize)
         .checked_sub(buffer.as_ptr() as usize)
         .filter(|offset| *offset < bytes && offset % 2 == 0)
@@ -229,12 +253,100 @@ pub(super) fn channel_access(channel: &str) -> Result<String, TraceError> {
             (bytes - offset) / size_of::<u16>(),
         )
     };
-    output_wide(words, operation)
+    let direct = [EvtChannelTypeAnalytic.0, EvtChannelTypeDebug.0].contains(&(kind as i32));
+    Ok(ChannelConfig {
+        access: output_wide(words, operation)?,
+        recorded: enabled.as_bool() && !direct,
+    })
 }
 
-pub(super) struct Query(Handle);
+/// A manual-reset event that wakes the thread that waits for live events.
+pub(crate) struct Signal(HANDLE);
+
+// SAFETY: a kernel event handle has no thread affinity and its operations are atomic.
+unsafe impl Send for Signal {}
+// SAFETY: see above. The handle is only closed by the owner's drop.
+unsafe impl Sync for Signal {}
+
+impl Signal {
+    pub(crate) fn new() -> Result<Self, TraceError> {
+        // It starts set because a subscription only signals after a read finds it empty.
+        // SAFETY: default security, no name and no other argument to keep alive.
+        unsafe { CreateEventW(None, true, true, PCWSTR::null()) }
+            .map(Self)
+            .map_err(|error| failure("CreateEventW", error))
+    }
+
+    pub(crate) fn set(&self) {
+        // SAFETY: the handle is live until drop.
+        if let Err(error) = unsafe { SetEvent(self.0) } {
+            tracing::warn!(hresult = error.code().0, "SetEvent failed");
+        }
+    }
+
+    /// Blocks without polling until `set` or a subscription signals, and rearms.
+    pub(super) fn wait(&self) -> Result<(), TraceError> {
+        // SAFETY: the handle is live until drop.
+        unsafe {
+            if WaitForSingleObject(self.0, INFINITE) != WAIT_OBJECT_0 {
+                return Err(failure("WaitForSingleObject", Error::from_thread()));
+            }
+            ResetEvent(self.0).map_err(|error| failure("ResetEvent", error))
+        }
+    }
+}
+
+impl Drop for Signal {
+    fn drop(&mut self) {
+        // SAFETY: this wrapper owns the handle exactly once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// A result set and the time to wait for its next events.
+pub(super) struct Query {
+    handle: Handle,
+    timeout_ms: u32,
+}
 
 impl Query {
+    /// Subscribes to future events. `path` is `None` if `query` is structured XML.
+    ///
+    /// The signal must outlive the subscription, which its lifetime guarantees.
+    pub(super) fn subscribe<'signal>(
+        path: Option<&str>,
+        query: &str,
+        signal: &'signal Signal,
+    ) -> Result<Subscription<'signal>, TraceError> {
+        let path = path
+            .map(|path| input_wide(path, "EvtSubscribe"))
+            .transpose()?;
+        let query = input_wide(query, "EvtSubscribe")?;
+        // SAFETY: the strings are NUL-terminated and live for the call. The event
+        // handle outlives the subscription. No callback or context is passed.
+        let handle = unsafe {
+            EvtSubscribe(
+                None,
+                Some(signal.0),
+                path.as_ref()
+                    .map_or(PCWSTR::null(), |path| PCWSTR(path.as_ptr())),
+                PCWSTR(query.as_ptr()),
+                None,
+                None,
+                None,
+                EvtSubscribeToFutureEvents.0,
+            )
+        }
+        .map_err(|error| failure("EvtSubscribe", error))?;
+        Ok(Subscription {
+            query: Query {
+                handle: Handle::new(handle),
+                timeout_ms: 0,
+            },
+            signal: PhantomData,
+        })
+    }
+
     pub(super) fn open(channel: &str, xpath: &str, forward: bool) -> Result<Self, TraceError> {
         let channel = input_wide(channel, "EvtQuery")?;
         let xpath = input_wide(xpath, "EvtQuery")?;
@@ -253,7 +365,10 @@ impl Query {
             )
         }
         .map_err(|error| failure("EvtQuery", error))?;
-        Ok(Self(Handle::new(handle)))
+        Ok(Self {
+            handle: Handle::new(handle),
+            timeout_ms: NEXT_TIMEOUT_MS,
+        })
     }
 
     /// Positions the result set `offset` events from a record in this query's direction.
@@ -282,7 +397,7 @@ impl Query {
         // SAFETY: both handles are live and the query stays on its opening thread.
         let result = unsafe {
             EvtSeek(
-                self.0.0,
+                self.handle.0,
                 offset,
                 Some(bookmark.0),
                 None,
@@ -296,7 +411,8 @@ impl Query {
     pub(super) fn seek_last(&self, count: u64) {
         let offset = i64::try_from(count.saturating_sub(1)).unwrap_or(i64::MAX);
         // SAFETY: the query is live on its opening thread. No bookmark is needed from the end.
-        let result = unsafe { EvtSeek(self.0.0, -offset, None, None, EvtSeekRelativeToLast.0) };
+        let result =
+            unsafe { EvtSeek(self.handle.0, -offset, None, None, EvtSeekRelativeToLast.0) };
         // An empty channel has no last event. Reading from the start stays correct.
         if let Err(error) = result {
             tracing::debug!(hresult = error.code().0, "EvtSeek from the end failed");
@@ -321,9 +437,9 @@ impl Query {
             // returned count provide writable storage for all native outputs.
             let result = unsafe {
                 EvtNext(
-                    self.0.0,
+                    self.handle.0,
                     &mut batch.slots[..count],
-                    NEXT_TIMEOUT_MS,
+                    self.timeout_ms,
                     0,
                     &mut returned,
                 )
@@ -338,6 +454,16 @@ impl Query {
                 }
                 Ok(()) => return Err(invalid("EvtNext", "invalid event handle count")),
                 Err(error) if matches_code(&error, ERROR_NO_MORE_ITEMS) => return Ok(batch),
+                // A drained subscription does not wait. Windows rejects the read as an
+                // invalid operation if nothing has arrived since the last one.
+                Err(error)
+                    if (matches_code(&error, ERROR_TIMEOUT)
+                        || matches_code(&error, ERROR_INVALID_OPERATION))
+                        && self.timeout_ms == 0
+                        && returned == 0 =>
+                {
+                    return Ok(batch);
+                }
                 Err(error)
                     if matches_code(&error, ERROR_TIMEOUT)
                         && returned == 0
@@ -350,6 +476,12 @@ impl Query {
             }
         }
     }
+}
+
+/// A subscription, closed before the signal that Windows uses to announce events.
+pub(super) struct Subscription<'signal> {
+    pub(super) query: Query,
+    signal: PhantomData<&'signal Signal>,
 }
 
 pub(super) struct Batch<'query> {
@@ -394,7 +526,13 @@ impl SystemProperties {
         })
     }
 
-    pub(super) fn read(&mut self, event: &Event<'_>) -> Result<EventSummary, TraceError> {
+    /// Reads the properties. `channels` holds the queried channel, or the candidates
+    /// among which the event names its own.
+    pub(super) fn read(
+        &mut self,
+        event: &Event<'_>,
+        channels: &[Arc<str>],
+    ) -> Result<EventSummary, TraceError> {
         let operation = "EvtRender(System)";
         let mut used = 0;
         let mut count = 0;
@@ -461,8 +599,10 @@ impl SystemProperties {
         let computer = property(EvtSystemComputer, EvtVarTypeString)?
             .ok_or_else(|| invalid(operation, "missing event computer"))?;
 
+        let channel = property(EvtSystemChannel, EvtVarTypeString)?;
+
         // SAFETY: each union member matches the exact checked scalar tag.
-        let (record_id, event_id, provider, level, time, computer) = unsafe {
+        let (record_id, event_id, provider, level, time, computer, channel) = unsafe {
             (
                 record_id.UInt64Val,
                 event_id.UInt16Val,
@@ -470,6 +610,7 @@ impl SystemProperties {
                 level.map(|v| v.ByteVal),
                 time.map(|v| v.FileTimeVal),
                 computer.StringVal,
+                channel.map(|v| v.StringVal),
             )
         };
         let string = |value: PCWSTR| {
@@ -487,7 +628,19 @@ impl SystemProperties {
             };
             output_wide(words, operation).map(String::into_boxed_str)
         };
+        let channel = match (channels, channel) {
+            ([channel], _) => channel.clone(),
+            (_, Some(name)) => {
+                let name = string(name)?;
+                channels
+                    .iter()
+                    .find(|channel| channel.eq_ignore_ascii_case(&name))
+                    .map_or_else(|| name.into(), Arc::clone)
+            }
+            (_, None) => return Err(invalid(operation, "missing event channel")),
+        };
         Ok(EventSummary {
+            channel,
             record_id,
             event_id,
             provider: string(provider)?,

@@ -1,7 +1,7 @@
 //! Background maintenance of the per-channel text indexes the user has enabled.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
@@ -134,6 +134,17 @@ impl IndexState {
     }
 }
 
+/// How much of a selection of channels a text search can read.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct IndexCoverage {
+    /// Channels that a search reads.
+    pub searchable: usize,
+    /// Channels with an update pending or running.
+    pub syncing: usize,
+    /// Channels without an active index.
+    pub missing: usize,
+}
+
 /// One channel's index as shown to the user.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IndexStatus {
@@ -224,6 +235,34 @@ impl Indexer {
 
     pub(crate) fn state(&self, channel: &str) -> Option<IndexState> {
         self.0.queue.lock().unwrap().channels.get(channel).copied()
+    }
+
+    pub(crate) fn coverage<'a>(
+        &self,
+        channels: impl IntoIterator<Item = &'a str>,
+    ) -> IndexCoverage {
+        let queue = self.0.queue.lock().unwrap();
+        let mut coverage = IndexCoverage::default();
+        for channel in channels {
+            match queue.channels.get(channel) {
+                None | Some(IndexState::Disabled) => coverage.missing += 1,
+                Some(state) => {
+                    coverage.searchable += usize::from(state.searchable());
+                    coverage.syncing += usize::from(matches!(state, IndexState::Syncing(_)));
+                }
+            }
+        }
+        coverage
+    }
+
+    /// Lists the channels that a text search can read.
+    pub(crate) fn searchable(&self) -> HashSet<String> {
+        let queue = self.0.queue.lock().unwrap();
+        let ready = queue
+            .channels
+            .iter()
+            .filter(|(_, state)| state.searchable());
+        ready.map(|(channel, _)| channel.clone()).collect()
     }
 
     pub(crate) fn statuses(&self) -> Vec<IndexStatus> {
@@ -456,10 +495,11 @@ impl Shared {
         }
         self.prepare_directory()?;
         // Opening the channel first avoids creating an index the user cannot read.
-        let oldest = eventlog::oldest_record(channel, cancel)?;
-        let mut index = SearchIndex::create(&self.config.path(channel), limits)?;
+        let (records, oldest) = eventlog::extent(channel)?;
+        let mut index = SearchIndex::create(&self.config.path(channel), channel.into(), limits)?;
         // Deleting first frees space for the new events.
-        index.prune(oldest.unwrap_or(u64::MAX), limits.max_events)?;
+        let oldest = if records == 0 { u64::MAX } else { oldest };
+        index.prune(oldest, limits.max_events)?;
         let mut count = index.count()?;
         self.publish(channel, IndexState::Syncing(count));
         let mut anchor = index.newest()?;

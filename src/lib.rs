@@ -9,10 +9,16 @@ pub mod domain;
 mod access;
 
 #[cfg(windows)]
+pub mod analysis;
+
+#[cfg(windows)]
 pub mod eventlog;
 
 #[cfg(windows)]
 pub mod indexer;
+
+#[cfg(windows)]
+pub mod paging;
 
 #[cfg(windows)]
 pub mod service;

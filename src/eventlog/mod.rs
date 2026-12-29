@@ -5,119 +5,67 @@
 
 mod native;
 
-use crate::domain::{
-    Cancellation, ErrorKind, EventFilter, EventSummary, EventTime, IndexDocument, TraceError,
+use std::{sync::Arc, thread, time::Duration};
+
+pub(crate) use native::Signal;
+
+use crate::{
+    domain::{
+        Cancellation, ErrorKind, EventFilter, EventSummary, EventTime, IndexDocument, TraceError,
+    },
+    paging::{self, BATCH_SIZE, PageEdges, PageRequest, Publish, Source},
 };
 
-/// Maximum number of summaries delivered per page.
-pub const PAGE_SIZE: usize = 512;
+/// Channels per subscription. Fewer subscriptions make each wake cheaper.
+const SUBSCRIPTION_CHANNELS: usize = 64;
+/// Minimum time between two reads of the live events, which bounds the work in a burst.
+const LIVE_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Local channel names shown even while discovery is pending.
 pub const PRIMARY_CHANNELS: [&str; 3] = ["System", "Application", "Security"];
 
-/// A native channel query with typed predicates and an opaque pagination cursor.
-#[derive(Clone, Debug)]
-pub struct PageRequest {
-    channel: String,
-    filter: EventFilter,
-    cursor: Option<PageCursor>,
+fn open(source: &Source, filter: &EventFilter) -> Result<native::Query, TraceError> {
+    if let Some(next) = source.next {
+        // Seeking skips the records that a boundary predicate makes Windows evaluate.
+        let query = native::Query::open(&source.channel, &xpath(filter, None)?, false)?;
+        if query.seek_record(&source.channel, next, 0)? {
+            return Ok(query);
+        }
+    }
+    // The next record may have been overwritten since the previous page.
+    native::Query::open(&source.channel, &xpath(filter, source.next)?, false)
 }
 
-impl PageRequest {
-    /// Starts a traversal of one channel in newest-first record order.
-    pub fn first(channel: impl Into<String>, filter: EventFilter) -> Self {
-        Self {
-            channel: channel.into(),
-            filter,
-            cursor: None,
+fn xpath(filter: &EventFilter, newest: Option<u64>) -> Result<String, TraceError> {
+    let mut terms = Vec::new();
+    if let Some(id) = filter.event_id {
+        terms.push(format!("EventID={id}"));
+    }
+    if let Some(level) = filter.level {
+        terms.push(format!("Level={level}"));
+    }
+    if let Some(provider) = &filter.provider {
+        terms.push(format!("Provider[@Name={}]", xpath_literal(provider)?));
+    }
+    if let Some(computer) = &filter.computer {
+        terms.push(format!("Computer={}", xpath_literal(computer)?));
+    }
+    for (operator, bound) in [(">=", filter.from), ("<", filter.until)] {
+        if let Some(time) = bound {
+            terms.push(format!(
+                "TimeCreated[@SystemTime{operator}'{}']",
+                system_time(time)
+            ));
         }
     }
-
-    /// Continues this channel and filter using a cursor returned for this traversal.
-    pub fn resume(&self, cursor: PageCursor) -> Self {
-        Self {
-            cursor: Some(cursor),
-            ..self.clone()
-        }
+    if let Some(newest) = newest {
+        terms.push(format!("EventRecordID<={newest}"));
     }
-
-    /// Returns the channel whose record IDs scope this request.
-    pub fn channel(&self) -> &str {
-        &self.channel
-    }
-
-    /// Reports whether incoming batches are in ascending record order.
-    pub fn ascending(&self) -> bool {
-        self.cursor.is_some_and(|cursor| cursor.newer)
-    }
-
-    /// Returns the predicates shared by every page of this traversal.
-    pub fn filter(&self) -> &EventFilter {
-        &self.filter
-    }
-
-    /// Returns the inclusive record range that the cursor leaves to read.
-    pub(crate) fn record_range(&self) -> (u64, u64) {
-        match self.cursor {
-            None => (0, u64::MAX),
-            Some(cursor) if cursor.newer => (cursor.boundary.saturating_add(1), cursor.ceiling),
-            Some(cursor) => (0, cursor.boundary.saturating_sub(1)),
-        }
-    }
-
-    pub(crate) fn edges(&self, records: Option<(u64, u64)>, more: bool) -> PageEdges {
-        page_edges(self.cursor, records, more)
-    }
-
-    fn open(&self) -> Result<native::Query, TraceError> {
-        if let Some(cursor) = self.cursor {
-            // Seeking skips the records that a boundary predicate makes Windows evaluate.
-            let query = native::Query::open(&self.channel, &self.xpath(false)?, cursor.newer)?;
-            if query.seek_record(&self.channel, cursor.boundary, 1)? {
-                return Ok(query);
-            }
-        }
-        // The boundary record may have been overwritten since the previous page.
-        native::Query::open(&self.channel, &self.xpath(true)?, self.ascending())
-    }
-
-    fn xpath(&self, boundary: bool) -> Result<String, TraceError> {
-        let mut terms = Vec::new();
-        if let Some(id) = self.filter.event_id {
-            terms.push(format!("EventID={id}"));
-        }
-        if let Some(level) = self.filter.level {
-            terms.push(format!("Level={level}"));
-        }
-        if let Some(provider) = &self.filter.provider {
-            terms.push(format!("Provider[@Name={}]", xpath_literal(provider)?));
-        }
-        if let Some(computer) = &self.filter.computer {
-            terms.push(format!("Computer={}", xpath_literal(computer)?));
-        }
-        for (operator, bound) in [(">=", self.filter.from), ("<", self.filter.until)] {
-            if let Some(time) = bound {
-                terms.push(format!(
-                    "TimeCreated[@SystemTime{operator}'{}']",
-                    system_time(time)
-                ));
-            }
-        }
-        if let Some(cursor) = self.cursor {
-            if boundary {
-                let operator = if cursor.newer { '>' } else { '<' };
-                terms.push(format!("EventRecordID{operator}{}", cursor.boundary));
-            }
-            if cursor.newer {
-                terms.push(format!("EventRecordID<={}", cursor.ceiling));
-            }
-        }
-        Ok(if terms.is_empty() {
-            "*".into()
-        } else {
-            format!("*[System[{}]]", terms.join(" and "))
-        })
-    }
+    Ok(if terms.is_empty() {
+        "*".into()
+    } else {
+        format!("*[System[{}]]", terms.join(" and "))
+    })
 }
 
 /// Quotes a value. Windows documents no escape, so a value with both quotes has no literal.
@@ -142,23 +90,6 @@ fn system_time(time: EventTime) -> String {
     format!("{}.{fraction:07}Z", time.to_string().replace(' ', "T"))
 }
 
-/// A position scoped to one channel and filter traversal.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PageCursor {
-    boundary: u64,
-    ceiling: u64,
-    newer: bool,
-}
-
-/// Adjacent page positions following successful completion of the native query.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct PageEdges {
-    /// Starts with the closest records older than the current page.
-    pub older: Option<PageCursor>,
-    /// Starts with the closest records newer than the current page.
-    pub newer: Option<PageCursor>,
-}
-
 /// Enumerates local channel names. Inclusion does not imply read access.
 pub fn enumerate_channels(cancel: &Cancellation) -> Result<Vec<String>, TraceError> {
     let mut channels = native::channels(cancel)?;
@@ -166,44 +97,166 @@ pub fn enumerate_channels(cancel: &Cancellation) -> Result<Vec<String>, TraceErr
     Ok(channels)
 }
 
-/// Reads at most one page and calls `publish` after each batch, in query order.
+/// Reads at most one page and calls `publish` after each batch, newest first.
 ///
 /// The callback may apply backpressure or return an error to stop the read.
 /// A page can already have emitted rows when a subsequent native read fails.
+/// A text predicate is not evaluated here, because Windows cannot search messages.
 pub fn read_page(
     request: &PageRequest,
     cancel: &Cancellation,
     mut publish: impl FnMut(Vec<EventSummary>) -> Result<(), TraceError>,
 ) -> Result<PageEdges, TraceError> {
+    let fetch = |source: &Source, limit: usize, publish: Publish<'_>| {
+        read_source(source, request.filter(), limit, cancel, publish)
+    };
+    paging::read_page(request, cancel, &fetch, &mut publish)
+}
+
+/// Reads up to `limit` matching events of one channel, newest first.
+pub(crate) fn read_source(
+    source: &Source,
+    filter: &EventFilter,
+    limit: usize,
+    cancel: &Cancellation,
+    publish: Publish<'_>,
+) -> Result<(), TraceError> {
     cancel.check()?;
-    let query = request.open()?;
+    let query = open(source, filter)?;
     let mut render = native::SystemProperties::new()?;
-    let mut first = None;
-    let mut last = None;
-    let mut total = 0;
-    while total < PAGE_SIZE {
-        let count = (PAGE_SIZE - total).min(native::BATCH_SIZE);
+    let channel = [source.channel.clone()];
+    let mut remaining = limit;
+    while remaining > 0 {
         let summaries = {
-            let batch = query.next(count, cancel)?;
+            let batch = query.next(remaining.min(BATCH_SIZE), cancel)?;
             batch
                 .events()
                 .map(|event| {
                     cancel.check()?;
-                    render.read(&event)
+                    render.read(&event, &channel)
                 })
                 .collect::<Result<Vec<_>, _>>()?
         };
-        let Some(start) = summaries.first() else {
+        if summaries.is_empty() {
             break;
-        };
-        first.get_or_insert(start.record_id);
-        last = summaries.last().map(|event| event.record_id);
-        total += summaries.len();
+        }
+        remaining -= summaries.len();
         publish(summaries)?;
     }
-    let more = total == PAGE_SIZE && query.next(1, cancel)?.events().len() == 1;
-    cancel.check()?;
-    Ok(request.edges(first.zip(last), more))
+    Ok(())
+}
+
+/// Receives the events raised from now on until `cancel` is set and `signal` wakes it.
+///
+/// `started` runs once with the channels that do not admit a subscription. The
+/// text of each document is only resolved if `with_text` is set.
+pub(crate) fn watch(
+    channels: &[Arc<str>],
+    filter: &EventFilter,
+    with_text: bool,
+    signal: &Signal,
+    cancel: &Cancellation,
+    started: impl FnOnce(Vec<(Arc<str>, TraceError)>) -> Result<(), TraceError>,
+    mut publish: impl FnMut(Vec<IndexDocument>) -> Result<(), TraceError>,
+) -> Result<(), TraceError> {
+    let xpath = xpath(filter, None)?;
+    // Forwarded events carry the name of their original channel, so this one stays alone.
+    let (forwarded, local): (Vec<_>, Vec<_>) = channels
+        .iter()
+        .cloned()
+        .partition(|channel| channel.eq_ignore_ascii_case("ForwardedEvents"));
+    let mut subscriptions = Vec::new();
+    let mut failures = Vec::new();
+    for group in local
+        .chunks(SUBSCRIPTION_CHANNELS)
+        .chain(forwarded.chunks(1))
+    {
+        cancel.check()?;
+        if group.len() > 1
+            && let Ok(subscription) =
+                native::Query::subscribe(None, &structured_query(group, &xpath), signal)
+        {
+            subscriptions.push((group, subscription));
+            continue;
+        }
+        // One unsupported channel rejects its whole group.
+        for channel in group.chunks(1) {
+            match native::Query::subscribe(Some(&channel[0]), &xpath, signal) {
+                Ok(subscription) => subscriptions.push((channel, subscription)),
+                Err(error) => failures.push((channel[0].clone(), error)),
+            }
+        }
+    }
+    if let (true, Some((_, error))) = (subscriptions.is_empty(), failures.first()) {
+        return Err(*error);
+    }
+    tracing::debug!(
+        subscriptions = subscriptions.len(),
+        failures = failures.len(),
+        "live events started"
+    );
+    started(failures)?;
+    let mut render = native::SystemProperties::new()?;
+    let mut messages = native::Messages::new();
+    loop {
+        signal.wait()?;
+        // Checking after the signal is rearmed cannot miss a cancellation.
+        cancel.check()?;
+        for (group, subscription) in &subscriptions {
+            loop {
+                let documents = {
+                    let batch = subscription.query.next(BATCH_SIZE, cancel)?;
+                    batch
+                        .events()
+                        .map(|event| {
+                            let summary = render.read(&event, group)?;
+                            let text = if with_text {
+                                document_text(&event, &summary, &mut messages)
+                            } else {
+                                String::new()
+                            };
+                            Ok(IndexDocument { summary, text })
+                        })
+                        .collect::<Result<Vec<_>, TraceError>>()?
+                };
+                if documents.is_empty() {
+                    break;
+                }
+                publish(documents)?;
+            }
+        }
+        thread::sleep(LIVE_INTERVAL);
+    }
+}
+
+fn structured_query(channels: &[Arc<str>], xpath: &str) -> String {
+    let escape = |value: &str| {
+        value
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let xpath = escape(xpath);
+    let mut query = String::from("<QueryList><Query Id=\"0\">");
+    for channel in channels {
+        query.push_str(&format!(
+            "<Select Path=\"{}\">{xpath}</Select>",
+            escape(channel)
+        ));
+    }
+    query + "</Query></QueryList>"
+}
+
+fn document_text(
+    event: &native::Event<'_>,
+    summary: &EventSummary,
+    messages: &mut native::Messages,
+) -> String {
+    messages
+        .read(event, &summary.provider)
+        .or_else(|_| event.xml().map(|xml| data_values(&xml)))
+        .unwrap_or_default()
 }
 
 /// Reads the events that follow `anchor`, oldest first, for the local index.
@@ -220,12 +273,16 @@ pub fn read_new(
 ) -> Result<bool, TraceError> {
     let query = native::Query::open(channel, "*", true)?;
     let mut render = native::SystemProperties::new()?;
+    let name: [Arc<str>; 1] = [channel.into()];
     if let Some(anchor) = anchor {
         if !query.seek_record(channel, anchor.record_id, 0)? {
             return Ok(false);
         }
         let batch = query.next(1, cancel)?;
-        let found = batch.events().next().map(|event| render.read(&event));
+        let found = batch
+            .events()
+            .next()
+            .map(|event| render.read(&event, &name));
         if found.transpose()?.as_ref() != Some(anchor) {
             return Ok(false);
         }
@@ -234,16 +291,13 @@ pub fn read_new(
     }
     let mut messages = native::Messages::new();
     loop {
-        let batch = query.next(native::BATCH_SIZE, cancel)?;
+        let batch = query.next(BATCH_SIZE, cancel)?;
         let documents = batch
             .events()
             .map(|event| {
                 cancel.check()?;
-                let summary = render.read(&event)?;
-                let text = messages
-                    .read(&event, &summary.provider)
-                    .or_else(|_| event.xml().map(|xml| data_values(&xml)))
-                    .unwrap_or_default();
+                let summary = render.read(&event, &name)?;
+                let text = document_text(&event, &summary, &mut messages);
                 Ok(IndexDocument { summary, text })
             })
             .collect::<Result<Vec<_>, TraceError>>()?;
@@ -252,6 +306,11 @@ pub fn read_new(
         }
         publish(documents)?;
     }
+}
+
+/// Reports whether the channel is enabled and admits subscriptions.
+pub(crate) fn is_recorded(channel: &str) -> Result<bool, TraceError> {
+    native::channel_config(channel).map(|config| config.recorded)
 }
 
 /// Returns the number of records in a channel and its oldest record number.
@@ -266,8 +325,8 @@ pub fn allows_index(channel: &str) -> Result<bool, TraceError> {
     if channel.eq_ignore_ascii_case("Security") {
         return Ok(false);
     }
-    match native::channel_access(channel) {
-        Ok(sddl) => Ok(grants_interactive_read(&sddl)),
+    match native::channel_config(channel) {
+        Ok(config) => Ok(grants_interactive_read(&config.access)),
         Err(error) if error.kind == ErrorKind::AccessDenied => Ok(false),
         Err(error) => Err(error),
     }
@@ -301,18 +360,6 @@ fn grants_interactive_read(sddl: &str) -> bool {
     granted
 }
 
-/// Returns the oldest record that the channel still holds.
-pub fn oldest_record(channel: &str, cancel: &Cancellation) -> Result<Option<u64>, TraceError> {
-    let query = native::Query::open(channel, "*", true)?;
-    let batch = query.next(1, cancel)?;
-    let Some(event) = batch.events().next() else {
-        return Ok(None);
-    };
-    Ok(Some(
-        native::SystemProperties::new()?.read(&event)?.record_id,
-    ))
-}
-
 /// Extracts the text that follows the system section, without element names.
 fn data_values(xml: &str) -> String {
     let data = xml.split_once("</System>").map_or("", |(_, data)| data);
@@ -336,46 +383,22 @@ fn data_values(xml: &str) -> String {
     text
 }
 
-fn page_edges(cursor: Option<PageCursor>, records: Option<(u64, u64)>, more: bool) -> PageEdges {
-    let Some((first, last)) = records else {
-        return PageEdges::default();
-    };
-    let ceiling = cursor.map_or(first, |cursor| cursor.ceiling);
-    let (oldest, newest, older, newer) = match cursor {
-        Some(cursor) if cursor.newer => (first, last, true, more),
-        Some(_) => (last, first, more, true),
-        None => (last, first, more, false),
-    };
-    PageEdges {
-        older: older.then_some(PageCursor {
-            boundary: oldest,
-            ceiling,
-            newer: false,
-        }),
-        newer: newer.then_some(PageCursor {
-            boundary: newest,
-            ceiling,
-            newer: true,
-        }),
-    }
-}
-
 /// Reads the selected event again and exposes its detail sections to a callback.
 ///
 /// The callback runs on the invoking thread, after verifying the record's
 /// summary against the selection. The borrowed view cannot escape the call.
 pub fn with_event<T>(
-    channel: &str,
     selected: &EventSummary,
     cancel: &Cancellation,
     read: impl FnOnce(EventView<'_>) -> T,
 ) -> Result<T, TraceError> {
     cancel.check()?;
     let xpath = format!("*[System[EventRecordID={}]]", selected.record_id);
-    let query = native::Query::open(channel, &xpath, true)?;
+    let query = native::Query::open(&selected.channel, &xpath, true)?;
     let batch = query.next(1, cancel)?;
     if let Some(event) = batch.events().next()
-        && native::SystemProperties::new()?.read(&event)? == *selected
+        && native::SystemProperties::new()?.read(&event, std::slice::from_ref(&selected.channel))?
+            == *selected
     {
         cancel.check()?;
         return Ok(read(EventView {
@@ -414,37 +437,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn typed_filters_and_cursor_form_one_native_predicate() {
-        let request = PageRequest::first(
-            "System",
-            EventFilter {
-                event_id: Some(41),
-                level: Some(1),
-                ..Default::default()
-            },
-        );
-        let xpath = |request: &PageRequest| request.xpath(true).unwrap();
-        assert_eq!(xpath(&request), "*[System[EventID=41 and Level=1]]");
-        let edges = page_edges(None, Some((1000, 489)), true);
-        let next = request.resume(edges.older.unwrap());
+    fn typed_filters_and_position_form_one_native_predicate() {
+        let filter = EventFilter {
+            event_id: Some(41),
+            level: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(xpath(&EventFilter::default(), None).unwrap(), "*");
         assert_eq!(
-            xpath(&next),
-            "*[System[EventID=41 and Level=1 and EventRecordID<489]]"
-        );
-        assert_eq!(
-            next.xpath(false).unwrap(),
+            xpath(&filter, None).unwrap(),
             "*[System[EventID=41 and Level=1]]"
         );
-        assert_eq!(next.record_range(), (0, 488));
-        assert!(!next.ascending());
-        let edges = page_edges(next.cursor, Some((488, 15)), false);
-        let previous = request.resume(edges.newer.unwrap());
-        assert!(previous.ascending());
         assert_eq!(
-            xpath(&previous),
-            "*[System[EventID=41 and Level=1 and EventRecordID>488 and EventRecordID<=1000]]"
+            xpath(&filter, Some(488)).unwrap(),
+            "*[System[EventID=41 and Level=1 and EventRecordID<=488]]"
         );
-        assert_eq!(previous.record_range(), (489, 1000));
+        assert_eq!(
+            structured_query(&["A&B/x".into(), "C".into()], "*[a<'1']"),
+            "<QueryList><Query Id=\"0\"><Select Path=\"A&amp;B/x\">*[a&lt;'1']</Select><Select Path=\"C\">*[a&lt;'1']</Select></Query></QueryList>"
+        );
     }
 
     #[test]
@@ -454,7 +465,7 @@ mod tests {
             from: Some(EventTime::from_filetime(5).unwrap()),
             ..Default::default()
         };
-        let xpath = |provider| PageRequest::first("System", filter(provider)).xpath(true);
+        let xpath = |provider| super::xpath(&filter(provider), None);
         assert_eq!(
             xpath("O'Neil] or *").unwrap(),
             "*[System[Provider[@Name=\"O'Neil] or *\"] and TimeCreated[@SystemTime>='1601-01-01T00:00:00.0000005Z']]]"

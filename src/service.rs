@@ -1,6 +1,7 @@
 //! Background jobs and bounded result streams for the presentation layer.
 
 use std::{
+    collections::HashSet,
     sync::{
         Arc, Condvar, Mutex,
         mpsc::{Receiver, TryRecvError, sync_channel},
@@ -10,10 +11,12 @@ use std::{
 };
 
 use crate::{
-    domain::{Cancellation, ErrorKind, EventDetail, EventSummary, TraceError},
-    eventlog::{self, PageEdges, PageRequest},
-    indexer::{IndexConfig, IndexState, IndexStatus, Indexer},
-    storage::SearchIndex,
+    analysis::{self, Analysis},
+    domain::{Cancellation, ErrorKind, EventDetail, EventFilter, EventSummary, TraceError},
+    eventlog::{self, Signal},
+    indexer::{IndexConfig, IndexCoverage, IndexState, IndexStatus, Indexer},
+    paging::{self, PageEdges, PageRequest, Publish, Source},
+    storage::{SearchIndex, TextMatcher},
 };
 
 const OUTPUT_CAPACITY: usize = 2;
@@ -23,6 +26,8 @@ type Wake = Arc<dyn Fn() + Send + Sync>;
 /// One operation's private result stream. Dropping it requests cancellation.
 pub struct Request<T> {
     cancel: Cancellation,
+    /// Wakes a worker that waits for something other than its output.
+    signal: Option<Arc<Signal>>,
     results: Receiver<Result<T, TraceError>>,
 }
 
@@ -36,12 +41,45 @@ impl<T> Request<T> {
 impl<T> Drop for Request<T> {
     fn drop(&mut self) {
         self.cancel.cancel();
+        if let Some(signal) = &self.signal {
+            signal.set();
+        }
     }
+}
+
+/// A local channel, as far as it is known.
+#[derive(Clone, Debug)]
+pub struct ChannelInfo {
+    /// Name used in queries.
+    pub name: Arc<str>,
+    /// Records it holds, or `None` if the current permissions do not reveal it.
+    pub records: Option<u64>,
+    /// It can be read and admits a subscription to its new events.
+    pub subscribable: bool,
+    /// Its text can be indexed without exposing it to more readers.
+    pub indexable: bool,
+}
+
+/// The local channels in alphabetical order.
+#[derive(Clone, Debug, Default)]
+pub struct Catalog {
+    /// Every declared channel.
+    pub channels: Vec<ChannelInfo>,
+    /// The other properties have been requested for all of them.
+    pub complete: bool,
+}
+
+/// Progress of a subscription to new events.
+pub enum LiveUpdate {
+    /// Events are being received, except from the channels listed here.
+    Started(Vec<(Arc<str>, TraceError)>),
+    /// New events, oldest first within each channel.
+    Events(Vec<EventSummary>),
 }
 
 /// A progressively delivered page update.
 pub enum PageUpdate {
-    /// The next summaries in native query order.
+    /// The next summaries, newest first.
     Batch(Vec<EventSummary>),
     /// Completes the page and provides available navigation cursors.
     Finished(PageEdges),
@@ -55,6 +93,8 @@ pub struct EventService {
     catalog: Worker,
     pages: Worker,
     details: Worker,
+    analyses: Worker,
+    live: Worker,
     indexer: Indexer,
 }
 
@@ -71,6 +111,8 @@ impl EventService {
             catalog: Worker::new("wintrace-channels", wake.clone())?,
             pages: Worker::new("wintrace-pages", wake.clone())?,
             details: Worker::new("wintrace-details", wake.clone())?,
+            analyses: Worker::new("wintrace-analysis", wake.clone())?,
+            live: Worker::new("wintrace-live", wake.clone())?,
             indexer: Indexer::new(config, wake)?,
         })
     }
@@ -83,6 +125,12 @@ impl EventService {
     /// Creates the channel's index in the background and keeps it updated.
     pub fn enable_index(&self, channel: impl Into<String>) {
         self.indexer.enable(channel.into());
+    }
+
+    /// Counts the channels whose index can answer a search now, those that are
+    /// being updated and those without an active index.
+    pub fn index_coverage<'a>(&self, channels: impl IntoIterator<Item = &'a str>) -> IndexCoverage {
+        self.indexer.coverage(channels)
     }
 
     /// Lists every channel with an index, largest first.
@@ -105,34 +153,56 @@ impl EventService {
         self.indexer.sync();
     }
 
-    /// Requests the local channel catalog.
-    pub fn channels(&self) -> Request<Vec<String>> {
-        self.catalog
-            .submit(|cancel, send| send(eventlog::enumerate_channels(cancel)?))
+    /// Requests the local channel catalog: first the names, then the number of records.
+    pub fn channels(&self) -> Request<Catalog> {
+        self.catalog.submit(|cancel, send| {
+            let mut catalog = Catalog {
+                channels: eventlog::enumerate_channels(cancel)?
+                    .into_iter()
+                    .map(|name| ChannelInfo {
+                        name: name.into(),
+                        records: None,
+                        subscribable: false,
+                        indexable: false,
+                    })
+                    .collect(),
+                complete: false,
+            };
+            send(catalog.clone())?;
+            for channel in &mut catalog.channels {
+                cancel.check()?;
+                let extent = eventlog::extent(&channel.name).ok();
+                channel.records = extent.map(|(records, _)| records);
+                if extent.is_some() {
+                    channel.subscribable = eventlog::is_recorded(&channel.name).unwrap_or(false);
+                    channel.indexable = eventlog::allows_index(&channel.name).unwrap_or(false);
+                }
+            }
+            catalog.complete = true;
+            send(catalog)
+        })
     }
 
     /// Requests one bounded page with progressive delivery.
     ///
-    /// A text filter reads the channel's index. Other filters query Windows.
+    /// A text filter reads the indexes. Other filters query Windows.
     pub fn page(&self, request: PageRequest) -> Request<PageUpdate> {
-        let config = self.indexer.config().clone();
+        let reader = self.reader(request.filter());
         self.pages.submit(move |cancel, send| {
             let started = Instant::now();
             let mut rows = 0;
-            let publish = |batch: Vec<EventSummary>| {
+            let fetch = |source: &Source, limit: usize, publish: Publish<'_>| {
+                reader.fetch(source, limit, cancel, publish)
+            };
+            let edges = paging::read_page(&request, cancel, &fetch, &mut |batch| {
                 rows += batch.len();
                 send(PageUpdate::Batch(batch))
-            };
-            let indexed = request.filter().text.is_some();
-            let edges = if indexed {
-                SearchIndex::open(&config.path(request.channel()), config.limits)?
-                    .search(&request, cancel, publish)?
-            } else {
-                eventlog::read_page(&request, cancel, publish)?
-            };
+            })?;
             tracing::debug!(
                 rows,
-                indexed,
+                channels = request.sources().len(),
+                failures = edges.failures.len(),
+                indexed = request.filter().text.is_some(),
                 elapsed_ms = started.elapsed().as_millis(),
                 "page loaded"
             );
@@ -140,10 +210,79 @@ impl EventService {
         })
     }
 
+    /// Requests the figures of every match of a query, regardless of its position.
+    pub fn analyse(&self, request: &PageRequest) -> Request<Analysis> {
+        let reader = self.reader(request.filter());
+        let request = PageRequest::first(
+            request
+                .sources()
+                .iter()
+                .map(|source| source.channel.clone()),
+            request.filter().clone(),
+        );
+        self.analyses.submit(move |cancel, send| {
+            let started = Instant::now();
+            let fetch = |source: &Source, limit: usize, publish: Publish<'_>| {
+                reader.fetch(source, limit, cancel, publish)
+            };
+            analysis::analyse(&request, cancel, &fetch, send)?;
+            tracing::debug!(
+                elapsed_ms = started.elapsed().as_millis(),
+                "analysis finished"
+            );
+            Ok(())
+        })
+    }
+
+    /// Subscribes to the events that these channels receive from now on.
+    ///
+    /// Dropping the request ends the subscription. The worker sleeps while no
+    /// events arrive. If the output is not read, the events wait in Windows.
+    pub fn live(
+        &self,
+        channels: Vec<Arc<str>>,
+        filter: EventFilter,
+    ) -> Result<Request<LiveUpdate>, TraceError> {
+        let signal = Arc::new(Signal::new()?);
+        let waiting = signal.clone();
+        let mut request = self.live.submit(move |cancel, send| {
+            let mut matcher = filter.text.as_deref().map(TextMatcher::new).transpose()?;
+            let send = std::cell::RefCell::new(send);
+            eventlog::watch(
+                &channels,
+                &filter,
+                matcher.is_some(),
+                &waiting,
+                cancel,
+                |failures| (send.borrow_mut())(LiveUpdate::Started(failures)),
+                |documents| {
+                    let events = match &mut matcher {
+                        Some(matcher) => matcher.retain(documents)?,
+                        None => documents.into_iter().map(|item| item.summary).collect(),
+                    };
+                    if events.is_empty() {
+                        return Ok(());
+                    }
+                    (send.borrow_mut())(LiveUpdate::Events(events))
+                },
+            )
+        });
+        request.signal = Some(signal);
+        Ok(request)
+    }
+
+    fn reader(&self, filter: &EventFilter) -> Reader {
+        Reader {
+            config: self.indexer.config().clone(),
+            searchable: filter.text.as_ref().map(|_| self.indexer.searchable()),
+            filter: filter.clone(),
+        }
+    }
+
     /// Requests the details of a summary from its original channel.
-    pub fn detail(&self, channel: String, selected: EventSummary) -> Request<EventDetail> {
+    pub fn detail(&self, selected: EventSummary) -> Request<EventDetail> {
         self.details.submit(move |cancel, send| {
-            let detail = eventlog::with_event(&channel, &selected, cancel, |view| {
+            let detail = eventlog::with_event(&selected, cancel, |view| {
                 let message = view.message();
                 cancel.check()?;
                 let xml = view.xml();
@@ -157,6 +296,44 @@ impl EventService {
             }
             send(detail)
         })
+    }
+}
+
+/// Chooses where the events of a query come from.
+struct Reader {
+    config: IndexConfig,
+    filter: EventFilter,
+    /// Channels with an index, if the query searches text.
+    searchable: Option<HashSet<String>>,
+}
+
+impl Reader {
+    fn fetch(
+        &self,
+        source: &Source,
+        limit: usize,
+        cancel: &Cancellation,
+        publish: Publish<'_>,
+    ) -> Result<(), TraceError> {
+        let Some(searchable) = &self.searchable else {
+            return eventlog::read_source(source, &self.filter, limit, cancel, publish);
+        };
+        if !searchable.contains(&*source.channel) {
+            return Err(TraceError {
+                kind: ErrorKind::NotIndexed,
+                operation: "search",
+                hresult: None,
+                context: "the channel has no index",
+            });
+        }
+        let path = self.config.path(&source.channel);
+        SearchIndex::open(&path, source.channel.clone(), self.config.limits)?.search(
+            source.next,
+            &self.filter,
+            limit,
+            cancel,
+            publish,
+        )
     }
 }
 
@@ -212,7 +389,7 @@ impl Worker {
         &self,
         run: impl FnOnce(
             &Cancellation,
-            &mut dyn FnMut(T) -> Result<(), TraceError>,
+            &mut (dyn FnMut(T) -> Result<(), TraceError> + Send),
         ) -> Result<(), TraceError>
         + Send
         + 'static,
@@ -245,7 +422,11 @@ impl Worker {
         });
         self.mailbox.pending.lock().unwrap().job = Some(job);
         self.mailbox.changed.notify_one();
-        Request { cancel, results }
+        Request {
+            cancel,
+            signal: None,
+            results,
+        }
     }
 }
 

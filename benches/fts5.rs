@@ -4,8 +4,8 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::{fs, hint::black_box, time::Instant};
     use wintrace::{
-        domain::{Cancellation, EventFilter, EventSummary, EventTime, IndexDocument, TraceError},
-        eventlog::PageRequest,
+        domain::{Cancellation, EventFilter, EventSummary, EventTime, IndexDocument},
+        paging::PAGE_SIZE,
         storage::{IndexLimits, SearchIndex},
     };
 
@@ -23,6 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         max_bytes: 8 * 1024 * 1024 * 1024,
         ..Default::default()
     };
+    let channel: std::sync::Arc<str> = "Synthetic".into();
     // One event per second.
     let time = |id: u64| EventTime::from_filetime(id * 10_000_000);
     let document = |id: u64| {
@@ -33,6 +34,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         IndexDocument {
             summary: EventSummary {
+                channel: channel.clone(),
                 record_id: id,
                 event_id: (id % 4096) as u16,
                 provider: format!("Provider-{}", id % 257).into(),
@@ -49,7 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let run = || -> Result<(), Box<dyn std::error::Error>> {
-        let mut index = SearchIndex::create(&path, limits)?;
+        let mut index = SearchIndex::create(&path, "Synthetic".into(), limits)?;
         let mut writing = std::time::Duration::ZERO;
         let mut next = 1;
         while next <= count {
@@ -104,17 +106,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ];
         // Every sample opens its own connection, as the viewer does for each page.
         for (name, filter) in cases {
-            let request = PageRequest::first("Synthetic", filter);
             for sample in 0..SAMPLES {
                 let started = Instant::now();
                 let (mut first, mut rows) = (None, 0);
-                SearchIndex::open(&path, limits)?.search(
-                    &request,
+                SearchIndex::open(&path, channel.clone(), limits)?.search(
+                    None,
+                    &filter,
+                    PAGE_SIZE + 1,
                     &Cancellation::default(),
-                    |batch| {
+                    &mut |batch| {
                         first.get_or_insert_with(|| started.elapsed());
                         rows += black_box(batch).len();
-                        Ok::<_, TraceError>(())
+                        Ok(())
                     },
                 )?;
                 println!(

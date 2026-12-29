@@ -3,13 +3,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use std::{hint::black_box, time::Instant};
     use wintrace::{
         domain::{Cancellation, EventFilter},
-        eventlog::{self, PageRequest},
+        eventlog,
+        paging::PageRequest,
     };
 
     let channel = std::env::var("WINTRACE_BENCH_CHANNEL").unwrap_or_else(|_| "System".into());
     let phase = std::env::var("WINTRACE_BENCH_PHASE").unwrap_or_else(|_| "metadata".into());
     let cancel = Cancellation::default();
-    let request = PageRequest::first(channel, EventFilter::default());
+    // An asterisk stands for every channel with events.
+    let channels: Vec<_> = if channel == "*" {
+        eventlog::enumerate_channels(&cancel)?
+            .into_iter()
+            .filter(|name| eventlog::extent(name).is_ok_and(|(records, _)| records > 0))
+            .collect()
+    } else {
+        channel.split(';').map(str::to_owned).collect()
+    };
+    let request = PageRequest::first(channels, EventFilter::default());
     let read = || {
         let mut rows = Vec::new();
         eventlog::read_page(&request, &cancel, |batch| {
@@ -36,7 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let mut last = request.clone();
             let mut pages = 1;
             while let Some(older) = eventlog::read_page(&last, &cancel, |_| Ok(()))?.older {
-                last = request.resume(older);
+                last = request.resume(&older);
                 pages += 1;
             }
             for sample in 0..11 {
@@ -55,7 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for sample in 0..11 {
                 let started = Instant::now();
                 let mut rows = 0;
-                eventlog::read_new(request.channel(), None, 2048, &cancel, |documents| {
+                eventlog::read_new(&channel, None, 2048, &cancel, |documents| {
                     rows += black_box(documents).len();
                     Ok(())
                 })?;
@@ -75,7 +85,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .iter()
                 .find(|row| event_id.is_none_or(|id| row.event_id == id))
                 .ok_or("no matching event in the first page")?;
-            eventlog::with_event(request.channel(), event, &cancel, |view| {
+            eventlog::with_event(event, &cancel, |view| {
                 for sample in 0..11 {
                     let started = Instant::now();
                     let message = black_box(view.message()?);
