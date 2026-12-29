@@ -67,7 +67,14 @@ fn failure(operation: &'static str, error: Error) -> TraceError {
         {
             ErrorKind::AccessDenied
         }
-        code if code == HRESULT::from_win32(ERROR_EVT_CHANNEL_NOT_FOUND.0) => {
+        code if [
+            ERROR_EVT_CHANNEL_NOT_FOUND,
+            ERROR_FILE_NOT_FOUND,
+            ERROR_PATH_NOT_FOUND,
+        ]
+        .iter()
+        .any(|missing| code == HRESULT::from_win32(missing.0)) =>
+        {
             ErrorKind::ChannelNotFound
         }
         code if code == HRESULT::from_win32(ERROR_EVT_INVALID_QUERY.0)
@@ -163,8 +170,13 @@ pub(super) fn channels(cancel: &Cancellation) -> Result<Vec<String>, TraceError>
 pub(super) fn extent(channel: &str) -> Result<(u64, u64), TraceError> {
     let operation = "EvtGetLogInfo";
     let name = input_wide(channel, "EvtOpenLog")?;
+    let kind = if super::is_file(channel) {
+        EvtOpenFilePath
+    } else {
+        EvtOpenChannelPath
+    };
     // SAFETY: local session and NUL-terminated name.
-    let log = unsafe { EvtOpenLog(None, PCWSTR(name.as_ptr()), EvtOpenChannelPath.0) }
+    let log = unsafe { EvtOpenLog(None, PCWSTR(name.as_ptr()), kind.0) }
         .map(Handle::new)
         .map_err(|error| failure("EvtOpenLog", error))?;
     let number = |property| {
@@ -348,6 +360,11 @@ impl Query {
     }
 
     pub(super) fn open(channel: &str, xpath: &str, forward: bool) -> Result<Self, TraceError> {
+        let kind = if super::is_file(channel) {
+            EvtQueryFilePath
+        } else {
+            EvtQueryChannelPath
+        };
         let channel = input_wide(channel, "EvtQuery")?;
         let xpath = input_wide(xpath, "EvtQuery")?;
         let direction = if forward {
@@ -355,13 +372,13 @@ impl Query {
         } else {
             EvtQueryReverseDirection
         };
-        // SAFETY: the strings are NUL-terminated and live for the call. Only channel reads are requested.
+        // SAFETY: the strings are NUL-terminated and live for the call. Only reads are requested.
         let handle = unsafe {
             EvtQuery(
                 None,
                 PCWSTR(channel.as_ptr()),
                 PCWSTR(xpath.as_ptr()),
-                EvtQueryChannelPath.0 | direction.0,
+                kind.0 | direction.0,
             )
         }
         .map_err(|error| failure("EvtQuery", error))?;
@@ -381,7 +398,8 @@ impl Query {
         record_id: u64,
         offset: i64,
     ) -> Result<bool, TraceError> {
-        if channel.contains(['\'', '&', '<']) {
+        // Windows numbers the bookmarks of a file by position, which the event does not reveal.
+        if super::is_file(channel) || channel.contains(['\'', '&', '<']) {
             return Ok(false);
         }
         let xml = input_wide(
@@ -405,6 +423,14 @@ impl Query {
             )
         };
         Ok(result.is_ok())
+    }
+
+    /// Skips the first `count` events of a query that has not been read.
+    pub(super) fn skip(&self, count: u64) -> Result<(), TraceError> {
+        let offset = i64::try_from(count).unwrap_or(i64::MAX);
+        // SAFETY: the query is live on its opening thread. No bookmark is needed from the start.
+        unsafe { EvtSeek(self.handle.0, offset, None, None, EvtSeekRelativeToFirst.0) }
+            .map_err(|error| failure("EvtSeek", error))
     }
 
     /// Leaves at most `count` events to read in a forward query.
@@ -658,13 +684,16 @@ impl SystemProperties {
 
 /// Publisher handles and an output buffer reused between messages on one thread.
 pub(super) struct Messages {
+    /// File that can bring the resources of providers missing in this computer.
+    file: Option<Box<str>>,
     publishers: HashMap<Box<str>, Result<Handle, TraceError>>,
     buffer: Vec<u16>,
 }
 
 impl Messages {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(source: &str) -> Self {
         Self {
+            file: super::is_file(source).then(|| source.into()),
             publishers: HashMap::new(),
             buffer: vec![0; 2048],
         }
@@ -675,8 +704,11 @@ impl Messages {
             if self.publishers.len() == MAX_PUBLISHERS {
                 self.publishers.clear();
             }
-            self.publishers
-                .insert(provider.into(), open_publisher(provider));
+            let publisher = open_publisher(provider, None).or_else(|error| match &self.file {
+                Some(file) => open_publisher(provider, Some(file)).map_err(|_| error),
+                None => Err(error),
+            });
+            self.publishers.insert(provider.into(), publisher);
         }
         let local = match &self.publishers[provider] {
             Ok(metadata) => event.format_message(Some(metadata.0), &mut self.buffer),
@@ -694,12 +726,17 @@ impl Messages {
     }
 }
 
-fn open_publisher(provider: &str) -> Result<Handle, TraceError> {
-    let name = input_wide(provider, "EvtOpenPublisherMetadata")?;
-    // SAFETY: local session, valid NUL-terminated publisher name, system locale, reserved flags.
-    unsafe { EvtOpenPublisherMetadata(None, PCWSTR(name.as_ptr()), PCWSTR::null(), 0, 0) }
+fn open_publisher(provider: &str, file: Option<&str>) -> Result<Handle, TraceError> {
+    let operation = "EvtOpenPublisherMetadata";
+    let name = input_wide(provider, operation)?;
+    let file = file.map(|file| input_wide(file, operation)).transpose()?;
+    let file = file
+        .as_ref()
+        .map_or(PCWSTR::null(), |file| PCWSTR(file.as_ptr()));
+    // SAFETY: local session, live NUL-terminated strings, system locale, reserved flags.
+    unsafe { EvtOpenPublisherMetadata(None, PCWSTR(name.as_ptr()), file, 0, 0) }
         .map(Handle::new)
-        .map_err(|error| failure("EvtOpenPublisherMetadata", error))
+        .map_err(|error| failure(operation, error))
 }
 
 impl Event<'_> {

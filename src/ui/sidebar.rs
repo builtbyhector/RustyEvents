@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Button, Checkbox, FontId, Frame, RichText, ScrollArea, Ui};
-use wintrace::eventlog::PRIMARY_CHANNELS;
+use wintrace::{eventlog::PRIMARY_CHANNELS, platform::Dialog};
 
 use super::{Scope, WinTrace, text, theme};
 
@@ -13,15 +13,25 @@ const CHANNEL_HEIGHT: f32 = 22.0;
 #[derive(Default)]
 pub(super) struct Sidebar {
     search: String,
-    include_empty: bool,
+    pub(super) include_empty: bool,
     /// Catalog positions that match the search.
     visible: Vec<usize>,
+}
+
+impl Sidebar {
+    pub(super) fn new(include_empty: bool) -> Self {
+        Self {
+            include_empty,
+            ..Default::default()
+        }
+    }
 }
 
 enum Choice {
     Only(Arc<str>),
     Toggle(Arc<str>),
     All,
+    CloseFile(Arc<str>),
 }
 
 impl WinTrace {
@@ -45,8 +55,8 @@ impl WinTrace {
 
     pub(super) fn channels_panel(&mut self, ctx: &egui::Context) {
         let mut choice = None;
-        egui::SidePanel::left("channels")
-            .default_width(236.0)
+        let panel = egui::SidePanel::left("channels")
+            .default_width(self.preferences.sidebar)
             .width_range(180.0..=420.0)
             .frame(
                 Frame::new()
@@ -60,7 +70,7 @@ impl WinTrace {
                 let button = Button::selectable(all, text::all_channels(count));
                 if ui
                     .add_enabled(self.catalog.complete, button)
-                    .on_hover_text(text::ALL_CHANNELS_HINT)
+                    .on_hover_text(text::all_channels_hint())
                     .clicked()
                 {
                     choice = Some(Choice::All);
@@ -75,15 +85,20 @@ impl WinTrace {
                     // The catalog may still be loading, so the name does not depend on it.
                     self.channel(ui, &name.into(), records, &mut choice);
                 }
+                self.files(ui, &mut choice);
                 ui.add_space(6.0);
                 ui.separator();
                 ui.add_space(4.0);
                 let search = ui.add(
                     egui::TextEdit::singleline(&mut self.sidebar.search)
-                        .hint_text(theme::hint(text::CHANNEL_SEARCH))
+                        .hint_text(theme::hint(text::channel_search()))
                         .desired_width(f32::INFINITY),
                 );
-                let empty = ui.checkbox(&mut self.sidebar.include_empty, text::INCLUDE_EMPTY);
+                search.widget_info(|| {
+                    let kind = egui::WidgetType::TextEdit;
+                    egui::WidgetInfo::labeled(kind, true, text::channel_search())
+                });
+                let empty = ui.checkbox(&mut self.sidebar.include_empty, text::include_empty());
                 ui.add_space(4.0);
                 if search.changed() || empty.changed() {
                     self.filter_catalog();
@@ -91,9 +106,9 @@ impl WinTrace {
                 if let Some(error) = self.catalog_error {
                     ui.colored_label(theme::ERROR, text::error(error));
                 } else if self.catalog.channels.is_empty() {
-                    ui.label(text::LOADING_CHANNELS);
+                    ui.label(text::loading_channels());
                 } else if self.sidebar.visible.is_empty() {
-                    ui.label(text::EMPTY_CATALOG);
+                    ui.label(text::empty_catalog());
                 }
                 ScrollArea::vertical()
                     .id_salt("catalog")
@@ -110,7 +125,21 @@ impl WinTrace {
                         },
                     );
             });
+        self.preferences.sidebar = panel.response.rect.width();
         match choice {
+            Some(Choice::CloseFile(path)) => {
+                self.files.retain(|file| file.path != path);
+                if let Scope::Channels(channels) = &self.scope
+                    && channels.contains(&path)
+                {
+                    let mut rest = channels.clone();
+                    rest.retain(|channel| *channel != path);
+                    if rest.is_empty() {
+                        rest.push(PRIMARY_CHANNELS[0].into());
+                    }
+                    self.set_scope(Scope::Channels(rest));
+                }
+            }
             Some(Choice::All) => self.set_scope(Scope::All),
             Some(Choice::Only(channel)) => self.set_scope(Scope::Channels(vec![channel])),
             Some(Choice::Toggle(channel)) => {
@@ -131,6 +160,63 @@ impl WinTrace {
         }
     }
 
+    /// Files opened by the user, each with a button to remove it from the list.
+    fn files(&mut self, ui: &mut Ui, choice: &mut Option<Choice>) {
+        const MAX_HEIGHT: f32 = 110.0;
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(4.0);
+        let waiting = self.files_job.is_some();
+        if ui
+            .add_enabled(!waiting, Button::new(text::open_files()))
+            .clicked()
+        {
+            let dialog = Dialog::new(text::open_files_title(), text::evtx_description());
+            self.files_job = Some(self.service.choose_files(dialog));
+        }
+        if self.files.is_empty() {
+            return;
+        }
+        ScrollArea::vertical()
+            .id_salt("files")
+            .max_height(MAX_HEIGHT)
+            .show(ui, |ui| {
+                for file in &self.files {
+                    let size = egui::vec2(ui.available_width(), CHANNEL_HEIGHT);
+                    let layout = egui::Layout::right_to_left(egui::Align::Center);
+                    ui.allocate_ui_with_layout(size, layout, |ui| {
+                        let close = ui
+                            .add(Button::new("✖").small().frame(false))
+                            .on_hover_text(text::close_file());
+                        close.widget_info(|| {
+                            egui::WidgetInfo::labeled(
+                                egui::WidgetType::Button,
+                                true,
+                                format!("{} {}", text::close(), text::short_name(&file.path)),
+                            )
+                        });
+                        if close.clicked() {
+                            *choice = Some(Choice::CloseFile(file.path.clone()));
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            match file.records {
+                                Ok(records) => {
+                                    self.channel(ui, &file.path, Some(records), choice);
+                                }
+                                Err(error) => {
+                                    let name = RichText::new(text::short_name(&file.path))
+                                        .size(12.0)
+                                        .color(theme::ERROR);
+                                    ui.add(egui::Label::new(name).truncate())
+                                        .on_hover_text(text::error(error));
+                                }
+                            }
+                        });
+                    });
+                }
+            });
+    }
+
     fn channel(
         &self,
         ui: &mut Ui,
@@ -146,7 +232,7 @@ impl WinTrace {
             ui.spacing_mut().item_spacing.x = 2.0;
             let toggle = ui
                 .add_sized([20.0, CHANNEL_HEIGHT], Checkbox::without_text(&mut chosen))
-                .on_hover_text(text::TOGGLE_CHANNEL);
+                .on_hover_text(text::toggle_channel());
             toggle.widget_info(|| {
                 egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, chosen, &**name)
             });

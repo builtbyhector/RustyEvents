@@ -5,7 +5,7 @@
 
 mod native;
 
-use std::{sync::Arc, thread, time::Duration};
+use std::{collections::HashMap, sync::Arc, thread, time::Duration};
 
 pub(crate) use native::Signal;
 
@@ -25,6 +25,13 @@ const LIVE_INTERVAL: Duration = Duration::from_millis(200);
 pub const PRIMARY_CHANNELS: [&str; 3] = ["System", "Application", "Security"];
 
 fn open(source: &Source, filter: &EventFilter) -> Result<native::Query, TraceError> {
+    if is_file(&source.channel) {
+        let query = native::Query::open(&source.channel, &xpath(filter, None)?, false)?;
+        if source.skip > 0 {
+            query.skip(source.skip)?;
+        }
+        return Ok(query);
+    }
     if let Some(next) = source.next {
         // Seeking skips the records that a boundary predicate makes Windows evaluate.
         let query = native::Query::open(&source.channel, &xpath(filter, None)?, false)?;
@@ -113,7 +120,12 @@ pub fn read_page(
     paging::read_page(request, cancel, &fetch, &mut publish)
 }
 
-/// Reads up to `limit` matching events of one channel, newest first.
+/// Reports whether a source is the path of an EVTX file. Channel names have no backslash.
+pub fn is_file(source: &str) -> bool {
+    source.contains('\\')
+}
+
+/// Reads up to `limit` matching events of one source, newest first.
 pub(crate) fn read_source(
     source: &Source,
     filter: &EventFilter,
@@ -121,27 +133,148 @@ pub(crate) fn read_source(
     cancel: &Cancellation,
     publish: Publish<'_>,
 ) -> Result<(), TraceError> {
+    let mut remaining = limit;
+    read_documents(source, filter, false, limit, cancel, |documents| {
+        remaining -= documents.len();
+        publish(documents.into_iter().map(|item| item.summary).collect())?;
+        Ok(remaining > 0)
+    })
+}
+
+/// Reads matching events, newest first, until `publish` returns false.
+///
+/// The text of each document is only resolved if `with_text` is set. `expected`
+/// is the number of events that the caller may need, which sizes the last batch.
+pub(crate) fn read_documents(
+    source: &Source,
+    filter: &EventFilter,
+    with_text: bool,
+    expected: usize,
+    cancel: &Cancellation,
+    mut publish: impl FnMut(Vec<IndexDocument>) -> Result<bool, TraceError>,
+) -> Result<(), TraceError> {
     cancel.check()?;
+    if expected == 0 {
+        return Ok(());
+    }
     let query = open(source, filter)?;
     let mut render = native::SystemProperties::new()?;
+    let mut messages = native::Messages::new(&source.channel);
     let channel = [source.channel.clone()];
-    let mut remaining = limit;
-    while remaining > 0 {
-        let summaries = {
-            let batch = query.next(remaining.min(BATCH_SIZE), cancel)?;
+    let mut read = 0;
+    loop {
+        let documents = {
+            let left = expected.saturating_sub(read).max(1);
+            let batch = query.next(left.min(BATCH_SIZE), cancel)?;
             batch
                 .events()
                 .map(|event| {
                     cancel.check()?;
-                    render.read(&event, &channel)
+                    let summary = render.read(&event, &channel)?;
+                    let text = if with_text {
+                        document_text(&event, &summary, &mut messages)
+                    } else {
+                        String::new()
+                    };
+                    Ok(IndexDocument { summary, text })
                 })
-                .collect::<Result<Vec<_>, _>>()?
+                .collect::<Result<Vec<_>, TraceError>>()?
         };
-        if summaries.is_empty() {
-            break;
+        read += documents.len();
+        if documents.is_empty() || !publish(documents)? {
+            return Ok(());
         }
-        remaining -= summaries.len();
-        publish(summaries)?;
+    }
+}
+
+/// Text of an event read again, with the channel that the event itself names.
+#[derive(Debug)]
+pub(crate) struct EventText {
+    pub(crate) channel: Arc<str>,
+    pub(crate) text: String,
+}
+
+/// Resolves the text of events of one source, which go from newest to oldest.
+///
+/// `found` receives the position of each event that still exists.
+pub(crate) fn read_texts(
+    events: &[&EventSummary],
+    cancel: &Cancellation,
+    mut found: impl FnMut(usize, EventText),
+) -> Result<(), TraceError> {
+    let Some(first) = events.first() else {
+        return Ok(());
+    };
+    let channel = &first.channel;
+    let mut render = native::SystemProperties::new()?;
+    let mut messages = native::Messages::new(channel);
+    let mut resolve = |event: &native::Event<'_>, expected: &EventSummary| {
+        let channel = if is_file(channel) {
+            render.read(event, &[])?.channel
+        } else {
+            channel.clone()
+        };
+        let text = document_text(event, expected, &mut messages);
+        Ok::<_, TraceError>(EventText { channel, text })
+    };
+    let source = std::slice::from_ref(channel);
+    let mut compare = native::SystemProperties::new()?;
+    if is_file(channel) {
+        // A file has no direct access by record, so one pass covers all the events.
+        let records = || events.iter().map(|event| event.record_id);
+        let (oldest, newest) = (records().min(), records().max());
+        let xpath = format!(
+            "*[System[EventRecordID>={} and EventRecordID<={}]]",
+            oldest.unwrap_or_default(),
+            newest.unwrap_or_default()
+        );
+        let mut wanted: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (position, event) in events.iter().enumerate() {
+            wanted.entry(event.record_id).or_default().push(position);
+        }
+        let mut missing = events.len();
+        let query = native::Query::open(channel, &xpath, false)?;
+        while missing > 0 {
+            let batch = query.next(BATCH_SIZE, cancel)?;
+            if batch.events().len() == 0 {
+                break;
+            }
+            for event in batch.events() {
+                cancel.check()?;
+                let summary = compare.read(&event, source)?;
+                if let Some(positions) = wanted.get_mut(&summary.record_id)
+                    && let Some(index) = positions.iter().position(|at| *events[*at] == summary)
+                {
+                    let position = positions.swap_remove(index);
+                    found(position, resolve(&event, &summary)?);
+                    missing -= 1;
+                }
+            }
+        }
+        return Ok(());
+    }
+    let query = native::Query::open(channel, "*", false)?;
+    let mut previous: Option<u64> = None;
+    for (position, expected) in events.iter().enumerate() {
+        cancel.check()?;
+        let follows = previous.is_some_and(|previous| previous == expected.record_id + 1);
+        let direct = follows || query.seek_record(channel, expected.record_id, 0)?;
+        previous = None;
+        let single;
+        let current = if direct {
+            &query
+        } else {
+            let xpath = format!("*[System[EventRecordID={}]]", expected.record_id);
+            single = native::Query::open(channel, &xpath, false)?;
+            &single
+        };
+        let batch = current.next(1, cancel)?;
+        if let Some(event) = batch.events().next()
+            && compare.read(&event, source)? == **expected
+        {
+            found(position, resolve(&event, expected)?);
+            previous = direct.then_some(expected.record_id);
+        }
     }
     Ok(())
 }
@@ -197,7 +330,7 @@ pub(crate) fn watch(
     );
     started(failures)?;
     let mut render = native::SystemProperties::new()?;
-    let mut messages = native::Messages::new();
+    let mut messages = native::Messages::new("");
     loop {
         signal.wait()?;
         // Checking after the signal is rearmed cannot miss a cancellation.
@@ -289,7 +422,7 @@ pub fn read_new(
     } else {
         query.seek_last(limit);
     }
-    let mut messages = native::Messages::new();
+    let mut messages = native::Messages::new(channel);
     loop {
         let batch = query.next(BATCH_SIZE, cancel)?;
         let documents = batch
@@ -320,7 +453,14 @@ pub fn extent(channel: &str) -> Result<(u64, u64), TraceError> {
 
 /// Reports whether a file readable by the user's own processes would expose no
 /// more than Windows does, because every interactive user can read the channel.
+///
+/// The answer depends on the descriptor of the channel and not on the privileges
+/// of this process, so it is the same with and without elevation.
 pub fn allows_index(channel: &str) -> Result<bool, TraceError> {
+    // The permissions of a file can differ from those of the channel it came from.
+    if is_file(channel) {
+        return Ok(false);
+    }
     // Security stays excluded even if a policy has widened its descriptor.
     if channel.eq_ignore_ascii_case("Security") {
         return Ok(false);
@@ -395,16 +535,19 @@ pub fn with_event<T>(
     cancel.check()?;
     let xpath = format!("*[System[EventRecordID={}]]", selected.record_id);
     let query = native::Query::open(&selected.channel, &xpath, true)?;
-    let batch = query.next(1, cancel)?;
-    if let Some(event) = batch.events().next()
-        && native::SystemProperties::new()?.read(&event, std::slice::from_ref(&selected.channel))?
-            == *selected
-    {
-        cancel.check()?;
-        return Ok(read(EventView {
-            event,
-            provider: &selected.provider,
-        }));
+    let mut render = native::SystemProperties::new()?;
+    // Record numbers can repeat in a file that gathers several channels.
+    loop {
+        let batch = query.next(BATCH_SIZE, cancel)?;
+        if batch.events().len() == 0 {
+            break;
+        }
+        for event in batch.events() {
+            if render.read(&event, std::slice::from_ref(&selected.channel))? == *selected {
+                cancel.check()?;
+                return Ok(read(EventView { event, selected }));
+            }
+        }
     }
     Err(TraceError {
         kind: ErrorKind::LogChanged,
@@ -417,13 +560,13 @@ pub fn with_event<T>(
 /// Read-only access to detail sections of one currently owned Windows event.
 pub struct EventView<'event> {
     event: native::Event<'event>,
-    provider: &'event str,
+    selected: &'event EventSummary,
 }
 
 impl EventView<'_> {
     /// Resolves the local or forwarded message using Windows publisher resources.
     pub fn message(&self) -> Result<String, TraceError> {
-        native::Messages::new().read(&self.event, self.provider)
+        native::Messages::new(&self.selected.channel).read(&self.event, &self.selected.provider)
     }
 
     /// Renders the complete event XML from the native event handle.

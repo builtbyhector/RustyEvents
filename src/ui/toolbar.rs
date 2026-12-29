@@ -5,7 +5,7 @@ use std::time::Instant;
 use eframe::egui::{self, Button, Frame, Key, RichText, TextEdit, Ui};
 use wintrace::domain::{ErrorKind, EventFilter, EventTime};
 
-use super::{PageState, WinTrace, text, theme};
+use super::{PageState, Scope, WinTrace, is_channel, text, theme};
 
 /// Filter fields as typed, before validation.
 #[derive(Clone, Default, PartialEq)]
@@ -24,12 +24,12 @@ impl FilterInputs {
         let text = |input: &str| Some(input.trim().to_owned()).filter(|input| !input.is_empty());
         let time = |input: &str| {
             text(input)
-                .map(|input| EventTime::parse_span(&input).ok_or(text::INVALID_TIME))
+                .map(|input| EventTime::parse_span(&input).ok_or(text::invalid_time()))
                 .transpose()
         };
         Ok(EventFilter {
             event_id: text(&self.event_id)
-                .map(|id| id.parse().map_err(|_| text::INVALID_ID))
+                .map(|id| id.parse().map_err(|_| text::invalid_id()))
                 .transpose()?,
             level: self.level,
             provider: text(&self.provider),
@@ -73,15 +73,17 @@ impl WinTrace {
                     let search = ui
                         .add(
                             TextEdit::singleline(&mut self.inputs.search)
-                                .hint_text(theme::hint(text::SEARCH_HINT))
-                                .desired_width((ui.available_width() - 390.0).clamp(160.0, 520.0)),
+                                .hint_text(theme::hint(text::search_hint()))
+                                .desired_width(
+                                    (ui.available_width() - self.toolbar_width).clamp(120.0, 520.0),
+                                ),
                         )
-                        .on_hover_text(text::SEARCH_HELP);
+                        .on_hover_text(text::search_help());
                     search.widget_info(|| {
                         egui::WidgetInfo::labeled(
                             egui::WidgetType::TextEdit,
                             true,
-                            text::SEARCH_HINT,
+                            text::search_hint(),
                         )
                     });
                     if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::F)) {
@@ -93,26 +95,36 @@ impl WinTrace {
                     if submitted(ui, &search) {
                         self.apply_filters();
                     }
+                    let buttons = ui.cursor().left();
                     let active = self.inputs.active();
                     ui.toggle_value(&mut self.filters_open, text::filters(active));
                     if ui
-                        .toggle_value(&mut self.grouped, text::GROUP)
-                        .on_hover_text(text::GROUP_HINT)
+                        .toggle_value(&mut self.grouped, text::group())
+                        .on_hover_text(text::group_hint())
                         .changed()
                     {
-                        self.update_summary();
+                        self.summarize();
                     }
                     let mut live = self.live.is_some();
-                    let ready = self.catalog.complete;
+                    let ready = self.catalog.complete
+                        && (self.scope == Scope::All
+                            || self.scope_channels().iter().any(is_channel));
                     if ui
-                        .add_enabled_ui(ready, |ui| ui.toggle_value(&mut live, text::LIVE))
+                        .add_enabled_ui(ready, |ui| ui.toggle_value(&mut live, text::live()))
                         .inner
-                        .on_hover_text(text::LIVE_HINT)
+                        .on_hover_text(text::live_hint())
                         .changed()
                     {
                         self.toggle_live();
                     }
-                    ui.toggle_value(&mut self.indexes.open, text::INDEXES);
+                    ui.toggle_value(&mut self.indexes.open, text::indexes());
+                    self.options_menu(ui);
+                    // The next frame leaves exactly this room, whatever the language.
+                    let width = ui.min_rect().right() - buttons + 2.0 * ui.spacing().item_spacing.x;
+                    if (width - self.toolbar_width).abs() > 1.0 {
+                        self.toolbar_width = width;
+                        ctx.request_repaint();
+                    }
                 });
             });
         if self.filters_open {
@@ -145,18 +157,28 @@ impl WinTrace {
         let (mut apply, mut clear) = (false, false);
         let inputs = &mut self.inputs;
         ui.horizontal_wrapped(|ui| {
-            field(ui, text::EVENT_ID, &mut inputs.event_id, text::ALL, 60.0);
+            field(
+                ui,
+                text::event_id(),
+                &mut inputs.event_id,
+                text::all(),
+                60.0,
+            );
             ui.allocate_ui(egui::vec2(120.0, 40.0), |ui| {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    let label =
-                        ui.label(RichText::new(text::SEVERITY).size(11.0).color(theme::MUTED));
+                    let label = ui.label(
+                        RichText::new(text::severity())
+                            .size(11.0)
+                            .color(theme::MUTED),
+                    );
                     egui::ComboBox::from_id_salt("severity")
                         .width(112.0)
                         .selected_text(text::filter_level(inputs.level))
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut inputs.level, None, text::filter_level(None));
-                            for (level, label) in text::LEVELS {
+                            for level in text::LEVELS {
+                                let label = text::level(Some(level));
                                 ui.selectable_value(&mut inputs.level, Some(level), label);
                             }
                         })
@@ -164,16 +186,22 @@ impl WinTrace {
                         .labelled_by(label.id);
                 });
             });
-            let name = text::EXACT_NAME;
-            field(ui, text::PROVIDER, &mut inputs.provider, name, 210.0);
-            field(ui, text::COMPUTER, &mut inputs.computer, name, 120.0);
-            field(ui, text::FROM, &mut inputs.from, text::TIME_HINT, 135.0);
-            field(ui, text::UNTIL, &mut inputs.until, text::TIME_HINT, 135.0);
+            let name = text::exact_name();
+            field(ui, text::provider(), &mut inputs.provider, name, 210.0);
+            field(ui, text::computer(), &mut inputs.computer, name, 120.0);
+            field(ui, text::from(), &mut inputs.from, text::time_hint(), 135.0);
+            field(
+                ui,
+                text::until(),
+                &mut inputs.until,
+                text::time_hint(),
+                135.0,
+            );
             ui.vertical(|ui| {
                 ui.add_space(15.0);
                 ui.horizontal(|ui| {
-                    apply = ui.button(text::APPLY).clicked();
-                    clear = ui.button(text::CLEAR).clicked();
+                    apply = ui.button(text::apply()).clicked();
+                    clear = ui.button(text::clear()).clicked();
                 });
             });
         });
@@ -193,49 +221,89 @@ impl WinTrace {
 
     /// Title of the query, navigation and progress in one line.
     pub(super) fn header(&mut self, ui: &mut Ui) {
+        // Below this width the title and the controls need a line each.
+        const ONE_LINE: f32 = 680.0;
+        let narrow = ui.available_width() < ONE_LINE;
         ui.horizontal(|ui| {
             if !self.views.is_empty()
                 && ui
-                    .button(text::BACK)
-                    .on_hover_text(text::BACK_HINT)
+                    .button(text::back())
+                    .on_hover_text(text::back_hint())
                     .clicked()
             {
                 self.go_back();
             }
-            let title = self.scope_title();
-            ui.add(egui::Label::new(RichText::new(&*title).size(18.0).strong()).truncate())
-                .on_hover_text(self.scope_names());
-            self.progress(ui);
+            if narrow {
+                self.title(ui);
+                return;
+            }
+            // The controls take their room first, so a long title cannot push them out.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(text::REFRESH).on_hover_text("F5").clicked() {
-                    self.refresh();
-                }
-                if self.live.is_some() {
-                    self.live_controls(ui);
-                } else if !self.grouped {
-                    self.navigation(ui);
-                }
+                self.controls(ui);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    self.title(ui);
+                });
             });
         });
+        if narrow {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.controls(ui);
+                });
+            });
+        }
+        if let PageState::Failed(error) = self.page_state
+            && error.kind != ErrorKind::NotIndexed
+        {
+            ui.colored_label(theme::ERROR, text::error(error));
+        }
         ui.add_space(4.0);
+        self.export_notice(ui);
         self.index_notice(ui);
+    }
+
+    /// Laid out from right to left.
+    fn controls(&mut self, ui: &mut Ui) {
+        if ui.button(text::refresh()).on_hover_text("F5").clicked() {
+            self.refresh();
+        }
+        self.export_menu(ui);
+        if self.live.is_some() {
+            self.live_controls(ui);
+        } else if !self.grouped {
+            self.navigation(ui);
+        }
+    }
+
+    fn title(&mut self, ui: &mut Ui) {
+        // Room for the spinner and its button, or for the notice of the failures.
+        let loading = matches!(self.page_state, PageState::Loading);
+        let reserve = if loading || !self.failures.is_empty() {
+            130.0
+        } else {
+            0.0
+        };
+        let title = RichText::new(&*self.scope_title()).size(18.0).strong();
+        ui.scope(|ui| {
+            ui.set_max_width((ui.available_width() - reserve).max(40.0));
+            ui.add(egui::Label::new(title).truncate())
+                .on_hover_text(self.scope_names());
+        });
+        self.progress(ui);
     }
 
     fn progress(&mut self, ui: &mut Ui) {
         match self.page_state {
             PageState::Loading => {
                 ui.spinner();
-                if ui.button(text::CANCEL).clicked() {
+                if ui.button(text::cancel()).clicked() {
                     self.stop_reading();
                     self.live = None;
                     self.page_state = PageState::Cancelled;
                 }
             }
             PageState::Cancelled => {
-                ui.colored_label(theme::WARNING, text::CANCELLED);
-            }
-            PageState::Failed(error) if error.kind != ErrorKind::NotIndexed => {
-                ui.colored_label(theme::ERROR, text::error(error));
+                ui.colored_label(theme::WARNING, text::cancelled());
             }
             PageState::Ready | PageState::Failed(_) => {}
         }
@@ -260,14 +328,14 @@ impl WinTrace {
         // Laid out from right to left.
         let older = self.older.clone();
         if ui
-            .add_enabled(older.is_some(), Button::new(text::OLDER))
+            .add_enabled(older.is_some(), Button::new(text::older()))
             .clicked()
             && let Some(position) = older
         {
             self.go_older(&position);
         }
         if ui
-            .add_enabled(!self.previous.is_empty(), Button::new(text::RECENT))
+            .add_enabled(!self.previous.is_empty(), Button::new(text::recent()))
             .clicked()
         {
             self.go_newer();

@@ -9,7 +9,7 @@ use std::{
 use eframe::egui::{self, Button, Color32, ScrollArea, Ui};
 use wintrace::indexer::{IndexState, IndexStatus};
 
-use super::{WinTrace, text, theme};
+use super::{PageState, WinTrace, is_channel, text, theme};
 
 /// Time between two reads of the state and size of the index files.
 const STATUS_INTERVAL: Duration = Duration::from_millis(500);
@@ -61,13 +61,15 @@ impl WinTrace {
         if self.request.filter().text.is_none() {
             return;
         }
-        let coverage = self
-            .service
-            .index_coverage(self.request.channels().map(|channel| &**channel));
+        let loading = matches!(self.page_state, PageState::Loading);
+        if loading && !self.request.channels().all(is_channel) {
+            ui.colored_label(theme::MUTED, text::file_search_hint());
+        }
+        let coverage = self.coverage();
         if coverage.syncing == 0 && coverage.missing == 0 {
             return;
         }
-        let total = self.request.channels().count();
+        let total = self.searched_channels().count();
         ui.horizontal_wrapped(|ui| {
             if coverage.syncing > 0 {
                 ui.spinner();
@@ -79,11 +81,13 @@ impl WinTrace {
                     text::search_coverage(total - coverage.missing, total),
                 );
                 let channels = self.unindexed();
-                if channels.is_empty() {
-                    ui.colored_label(theme::MUTED, text::INDEX_RESTRICTED);
+                if !self.service.allows_indexes() {
+                    ui.colored_label(theme::MUTED, text::index_elevated());
+                } else if channels.is_empty() {
+                    ui.colored_label(theme::MUTED, text::index_restricted());
                 } else if ui
                     .button(text::enable_indexes(channels.len()))
-                    .on_hover_text(text::INDEX_SCOPE)
+                    .on_hover_text(text::index_scope())
                     .clicked()
                 {
                     self.enable_indexes(channels);
@@ -115,13 +119,16 @@ impl WinTrace {
         if statuses.iter().any(syncing) {
             ctx.request_repaint_after(STATUS_INTERVAL);
         }
-        egui::Window::new(text::INDEXES)
+        egui::Window::new(text::indexes())
             .open(&mut open)
             .default_size([680.0, 380.0])
             .collapsible(false)
             .show(ctx, |ui| {
-                ui.colored_label(theme::MUTED, text::INDEX_SCOPE);
-                ui.colored_label(theme::MUTED, text::INDEX_SECURITY);
+                ui.colored_label(theme::MUTED, text::index_scope());
+                ui.colored_label(theme::MUTED, text::index_security());
+                if !self.service.allows_indexes() {
+                    ui.colored_label(theme::WARNING, text::index_elevated());
+                }
                 ui.add_space(6.0);
                 let bytes = statuses.iter().map(|status| status.bytes).sum();
                 ui.horizontal_wrapped(|ui| {
@@ -137,11 +144,11 @@ impl WinTrace {
                     if statuses.is_empty() {
                         self.indexes.confirm_removal = false;
                     } else if !self.indexes.confirm_removal {
-                        self.indexes.confirm_removal = ui.button(text::REMOVE_ALL).clicked();
+                        self.indexes.confirm_removal = ui.button(text::remove_all()).clicked();
                     } else {
-                        let confirm = egui::RichText::new(text::CONFIRM_REMOVE_ALL);
+                        let confirm = egui::RichText::new(text::confirm_remove_all());
                         remove_all = ui.button(confirm.color(theme::ERROR)).clicked();
-                        if remove_all || ui.button(text::CANCEL).clicked() {
+                        if remove_all || ui.button(text::cancel()).clicked() {
                             self.indexes.confirm_removal = false;
                         }
                     }
@@ -163,7 +170,7 @@ impl WinTrace {
                 };
                 ui.spacing_mut().item_spacing.x = 4.0;
                 ui.horizontal(|ui| {
-                    let titles = [text::CHANNEL, text::STATE, text::EVENTS, text::SIZE];
+                    let titles = [text::channel(), text::state(), text::events(), text::size()];
                     columns(titles.map(|title| (title, theme::MUTED)), ui)
                 });
                 ScrollArea::vertical()
@@ -174,13 +181,13 @@ impl WinTrace {
                             ui.horizontal(|ui| {
                                 let (state, color, count) = match status.state {
                                     IndexState::Syncing(count) => {
-                                        (text::SYNCING.into(), theme::MUTED, Some(count))
+                                        (text::syncing().into(), theme::MUTED, Some(count))
                                     }
                                     IndexState::Ready(count) => {
-                                        (text::UP_TO_DATE.into(), theme::ACCENT, Some(count))
+                                        (text::up_to_date().into(), theme::ACCENT, Some(count))
                                     }
                                     IndexState::Disabled => {
-                                        (text::PAUSED.into(), theme::WARNING, None)
+                                        (text::paused().into(), theme::WARNING, None)
                                     }
                                     IndexState::Failed(error) => {
                                         (text::error(error), theme::ERROR, None)
@@ -199,13 +206,13 @@ impl WinTrace {
                                 });
                                 let name = || status.channel.clone();
                                 if status.state == IndexState::Disabled {
-                                    if ui.small_button(text::RESUME).clicked() {
+                                    if ui.small_button(text::resume()).clicked() {
                                         action = Some(Action::Enable(name()));
                                     }
-                                } else if ui.small_button(text::PAUSE).clicked() {
+                                } else if ui.small_button(text::pause()).clicked() {
                                     action = Some(Action::Disable(name()));
                                 }
-                                if ui.small_button(text::REMOVE).clicked() {
+                                if ui.small_button(text::remove()).clicked() {
                                     action = Some(Action::Remove(name()));
                                 }
                             });

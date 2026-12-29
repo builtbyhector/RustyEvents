@@ -24,12 +24,14 @@ pub const BATCH_SIZE: usize = 64;
 /// More threads stop helping, because the Windows service evaluates the queries.
 const MAX_THREADS: usize = 8;
 
-/// The records of one channel that remain to be read, newest first.
+/// The records of one channel or file that remain to be read, newest first.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Source {
     pub(crate) channel: Arc<str>,
     /// The first record to read, or `None` for the newest.
     pub(crate) next: Option<u64>,
+    /// Matches already read, which position a file because its record numbers can repeat.
+    pub(crate) skip: u64,
 }
 
 /// Where a page starts in each channel. Only valid for the traversal it came from.
@@ -55,6 +57,7 @@ impl PageRequest {
                 .map(|channel| Source {
                     channel: channel.into(),
                     next: None,
+                    skip: 0,
                 })
                 .collect(),
             filter,
@@ -108,10 +111,21 @@ pub(crate) fn read_page(
     fetch: Fetch<'_>,
     publish: Publish<'_>,
 ) -> Result<PageEdges, TraceError> {
+    read_up_to(PAGE_SIZE, request, cancel, fetch, publish)
+}
+
+/// Reads a page with a limit other than the one meant for the screen.
+pub(crate) fn read_up_to(
+    size: usize,
+    request: &PageRequest,
+    cancel: &Cancellation,
+    fetch: Fetch<'_>,
+    publish: Publish<'_>,
+) -> Result<PageEdges, TraceError> {
     match request.sources() {
         [] => Ok(PageEdges::default()),
-        [source] => read_single(source, fetch, publish),
-        sources => read_merged(sources, cancel, fetch, publish),
+        [source] => read_single(size, source, fetch, publish),
+        sources => read_merged(size, sources, cancel, fetch, publish),
     }
 }
 
@@ -120,16 +134,17 @@ fn position(sources: Vec<Source>) -> Option<PagePosition> {
 }
 
 fn read_single(
+    size: usize,
     source: &Source,
     fetch: Fetch<'_>,
     publish: Publish<'_>,
 ) -> Result<PageEdges, TraceError> {
     let (mut first, mut older, mut total) = (None, None, 0);
     // One event beyond the page tells where the next one starts.
-    fetch(source, PAGE_SIZE + 1, &mut |mut batch| {
+    fetch(source, size + 1, &mut |mut batch| {
         first.get_or_insert(batch[0].record_id);
         total += batch.len();
-        if total > PAGE_SIZE {
+        if total > size {
             older = batch.pop().map(|event| event.record_id);
         }
         if batch.is_empty() {
@@ -137,17 +152,18 @@ fn read_single(
         }
         publish(batch)
     })?;
-    let at = |next: Option<u64>| {
+    let at = |next: Option<u64>, read: usize| {
         next.and_then(|next| {
             position(vec![Source {
                 channel: source.channel.clone(),
                 next: Some(next),
+                skip: source.skip + read as u64,
             }])
         })
     };
     Ok(PageEdges {
-        start: at(first),
-        older: at(older),
+        start: at(first, 0),
+        older: at(older, size),
         failures: Vec::new(),
     })
 }
@@ -158,6 +174,8 @@ struct Stream {
     buffer: VecDeque<EventSummary>,
     /// Events to request the next time. It grows with the channel's share of the page.
     chunk: usize,
+    /// Matches read before the head.
+    skip: u64,
     exhausted: bool,
 }
 
@@ -173,6 +191,7 @@ impl Stream {
             exhausted: buffer.len() < chunk,
             buffer,
             chunk: (chunk * 2).min(PAGE_SIZE),
+            skip: source.skip,
         })
     }
 
@@ -180,6 +199,7 @@ impl Stream {
         self.buffer.front().map(|event| Source {
             channel: self.channel.clone(),
             next: Some(event.record_id),
+            skip: self.skip,
         })
     }
 
@@ -197,11 +217,14 @@ impl Stream {
                 self.exhausted = true;
             }
         }
-        Ok(self.buffer.pop_front())
+        let event = self.buffer.pop_front();
+        self.skip += u64::from(event.is_some());
+        Ok(event)
     }
 }
 
 fn read_merged(
+    size: usize,
     sources: &[Source],
     cancel: &Cancellation,
     fetch: Fetch<'_>,
@@ -227,7 +250,7 @@ fn read_merged(
     }
     let start = position(streams.iter().filter_map(Stream::head).collect());
     let mut batch = Vec::with_capacity(BATCH_SIZE);
-    for _ in 0..PAGE_SIZE {
+    for _ in 0..size {
         cancel.check()?;
         let newest = streams
             .iter_mut()

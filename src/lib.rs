@@ -6,7 +6,7 @@
 pub mod domain;
 
 #[cfg(windows)]
-mod access;
+pub mod access;
 
 #[cfg(windows)]
 pub mod analysis;
@@ -15,10 +15,16 @@ pub mod analysis;
 pub mod eventlog;
 
 #[cfg(windows)]
+pub mod export;
+
+#[cfg(windows)]
 pub mod indexer;
 
 #[cfg(windows)]
 pub mod paging;
+
+#[cfg(windows)]
+pub mod platform;
 
 #[cfg(windows)]
 pub mod service;

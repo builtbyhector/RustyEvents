@@ -1,4 +1,4 @@
-//! Win32 boundary for the permissions of the local index directory.
+//! Win32 boundary for the privileges of the process and the permissions of the index directory.
 
 #![allow(unsafe_code)]
 
@@ -13,8 +13,8 @@ use windows::{
                 SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
             },
             DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
-            PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, TOKEN_QUERY, TOKEN_USER,
-            TokenUser,
+            PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, TOKEN_ELEVATION_TYPE,
+            TOKEN_QUERY, TOKEN_USER, TokenElevationType, TokenElevationTypeFull, TokenUser,
         },
         System::Threading::{GetCurrentProcess, OpenProcessToken},
     },
@@ -39,11 +39,41 @@ impl Drop for Local {
     }
 }
 
-fn user_sid() -> Result<String> {
+fn process_token() -> Result<Token> {
     let mut token = HANDLE::default();
     // SAFETY: the pseudo-handle is always valid and the output is writable.
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)? };
-    let token = Token(token);
+    Ok(Token(token))
+}
+
+/// Reports whether this process has more privileges than the user's other programs.
+///
+/// Those programs can write to the user's profile, so an elevated process that
+/// trusted its contents could be led to change files that they cannot. An
+/// account without User Account Control has a single level and is not affected.
+pub fn is_elevated() -> bool {
+    let read = || {
+        let token = process_token()?;
+        let mut kind = TOKEN_ELEVATION_TYPE::default();
+        let mut used = 0;
+        // SAFETY: the token is live and the output is exactly one writable value of this type.
+        unsafe {
+            GetTokenInformation(
+                token.0,
+                TokenElevationType,
+                Some((&raw mut kind).cast()),
+                size_of_val(&kind) as u32,
+                &mut used,
+            )?;
+        }
+        Result::Ok(kind == TokenElevationTypeFull)
+    };
+    // Without an answer the safe assumption is the one that writes nothing.
+    read().unwrap_or(true)
+}
+
+fn user_sid() -> Result<String> {
+    let token = process_token()?;
     // TOKEN_USER holds a pointer to a SID of at most 68 bytes stored after it.
     let mut buffer = [0u64; 32];
     let mut used = 0;

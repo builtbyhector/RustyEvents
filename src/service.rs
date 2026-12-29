@@ -2,6 +2,7 @@
 
 use std::{
     collections::HashSet,
+    path::PathBuf,
     sync::{
         Arc, Condvar, Mutex,
         mpsc::{Receiver, TryRecvError, sync_channel},
@@ -14,8 +15,10 @@ use crate::{
     analysis::{self, Analysis},
     domain::{Cancellation, ErrorKind, EventDetail, EventFilter, EventSummary, TraceError},
     eventlog::{self, Signal},
+    export::{EXPORT_BATCH, ExportFormat, Exporter},
     indexer::{IndexConfig, IndexCoverage, IndexState, IndexStatus, Indexer},
     paging::{self, PageEdges, PageRequest, Publish, Source},
+    platform::{self, Dialog},
     storage::{SearchIndex, TextMatcher},
 };
 
@@ -77,6 +80,38 @@ pub enum LiveUpdate {
     Events(Vec<EventSummary>),
 }
 
+/// Outcome of choosing EVTX files.
+pub struct OpenedFile {
+    /// Absolute path, which identifies the file in queries.
+    pub path: Arc<str>,
+    /// Records that it holds.
+    pub records: Result<u64, TraceError>,
+}
+
+/// Events to write to a file.
+pub enum ExportSource {
+    /// Every match of a query, whatever its page.
+    Query(PageRequest),
+    /// Specific events, in this order.
+    Events(Vec<EventSummary>),
+}
+
+/// Progress of an export.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExportUpdate {
+    /// The user closed the dialog without choosing a file.
+    Dismissed,
+    /// Events written so far to an incomplete file.
+    Written(u64),
+    /// The file is complete, with this many events and unreadable channels.
+    Finished {
+        /// Events in the file.
+        events: u64,
+        /// Channels of the query that could not be read.
+        failures: usize,
+    },
+}
+
 /// A progressively delivered page update.
 pub enum PageUpdate {
     /// The next summaries, newest first.
@@ -85,7 +120,7 @@ pub enum PageUpdate {
     Finished(PageEdges),
 }
 
-/// Read-only application service, with independent workers for each operation class.
+/// Application service that only reads from Windows, with independent workers for each operation class.
 ///
 /// The UI owns at most one active request of each class and drops a request
 /// before replacing it. Each worker has room for one pending job.
@@ -95,6 +130,8 @@ pub struct EventService {
     details: Worker,
     analyses: Worker,
     live: Worker,
+    files: Worker,
+    exports: Worker,
     indexer: Indexer,
 }
 
@@ -113,7 +150,120 @@ impl EventService {
             details: Worker::new("wintrace-details", wake.clone())?,
             analyses: Worker::new("wintrace-analysis", wake.clone())?,
             live: Worker::new("wintrace-live", wake.clone())?,
+            files: Worker::new("wintrace-files", wake.clone())?,
+            exports: Worker::new("wintrace-export", wake.clone())?,
             indexer: Indexer::new(config, wake)?,
+        })
+    }
+
+    /// Reports whether this process can use indexes, which an elevated one cannot.
+    pub fn allows_indexes(&self) -> bool {
+        self.indexer.config().enabled
+    }
+
+    /// Asks the user for EVTX files. The list is empty if none is chosen.
+    pub fn choose_files(&self, dialog: Dialog) -> Request<Vec<OpenedFile>> {
+        self.files.submit(move |cancel, send| {
+            let paths = platform::open_files(&dialog, "evtx");
+            send(Self::open_files(&paths, cancel)?)
+        })
+    }
+
+    /// Checks that some files are event logs that can be read.
+    pub fn open_files(
+        paths: &[PathBuf],
+        cancel: &Cancellation,
+    ) -> Result<Vec<OpenedFile>, TraceError> {
+        paths
+            .iter()
+            .map(|path| {
+                cancel.check()?;
+                let path = path.to_string_lossy();
+                Ok(OpenedFile {
+                    records: eventlog::extent(&path).map(|(records, _)| records),
+                    path: path.into(),
+                })
+            })
+            .collect()
+    }
+
+    /// Asks for a destination and writes the events with their messages to it.
+    pub fn export(
+        &self,
+        dialog: Dialog,
+        name: String,
+        source: ExportSource,
+        format: ExportFormat,
+    ) -> Request<ExportUpdate> {
+        self.start_export(source, format, move || {
+            platform::save_file(&dialog, format.extension(), &name)
+        })
+    }
+
+    /// Writes the events with their messages to a file, replacing it once complete.
+    pub fn export_to(
+        &self,
+        path: PathBuf,
+        source: ExportSource,
+        format: ExportFormat,
+    ) -> Request<ExportUpdate> {
+        self.start_export(source, format, move || Some(path))
+    }
+
+    fn start_export(
+        &self,
+        source: ExportSource,
+        format: ExportFormat,
+        path: impl FnOnce() -> Option<PathBuf> + Send + 'static,
+    ) -> Request<ExportUpdate> {
+        let reader = match &source {
+            ExportSource::Query(request) => Some(self.reader(request.filter())),
+            ExportSource::Events(_) => None,
+        };
+        self.exports.submit(move |cancel, send| {
+            let Some(path) = path() else {
+                return send(ExportUpdate::Dismissed);
+            };
+            cancel.check()?;
+            let mut exporter = Exporter::create(&path, format)?;
+            let mut failures = HashSet::new();
+            match (source, reader) {
+                (ExportSource::Query(mut request), Some(reader)) => {
+                    let fetch = |source: &Source, limit: usize, publish: Publish<'_>| {
+                        reader.fetch(source, limit, cancel, publish)
+                    };
+                    loop {
+                        let mut events = Vec::new();
+                        let edges = paging::read_up_to(
+                            EXPORT_BATCH,
+                            &request,
+                            cancel,
+                            &fetch,
+                            &mut |batch| {
+                                events.extend(batch);
+                                Ok(())
+                            },
+                        )?;
+                        failures.extend(edges.failures.into_iter().map(|(channel, _)| channel));
+                        send(ExportUpdate::Written(exporter.events(&events, cancel)?))?;
+                        match edges.older {
+                            Some(older) => request = request.resume(&older),
+                            None => break,
+                        }
+                    }
+                }
+                (ExportSource::Events(events), _) => {
+                    for events in events.chunks(EXPORT_BATCH) {
+                        send(ExportUpdate::Written(exporter.events(events, cancel)?))?;
+                    }
+                }
+                (ExportSource::Query(_), None) => {}
+            }
+            cancel.check()?;
+            send(ExportUpdate::Finished {
+                events: exporter.finish()?,
+                failures: failures.len(),
+            })
         })
     }
 
@@ -155,7 +305,8 @@ impl EventService {
 
     /// Requests the local channel catalog: first the names, then the number of records.
     pub fn channels(&self) -> Request<Catalog> {
-        self.catalog.submit(|cancel, send| {
+        let indexing = self.allows_indexes();
+        self.catalog.submit(move |cancel, send| {
             let mut catalog = Catalog {
                 channels: eventlog::enumerate_channels(cancel)?
                     .into_iter()
@@ -175,7 +326,8 @@ impl EventService {
                 channel.records = extent.map(|(records, _)| records);
                 if extent.is_some() {
                     channel.subscribable = eventlog::is_recorded(&channel.name).unwrap_or(false);
-                    channel.indexable = eventlog::allows_index(&channel.name).unwrap_or(false);
+                    channel.indexable =
+                        indexing && eventlog::allows_index(&channel.name).unwrap_or(false);
                 }
             }
             catalog.complete = true;
@@ -318,6 +470,9 @@ impl Reader {
         let Some(searchable) = &self.searchable else {
             return eventlog::read_source(source, &self.filter, limit, cancel, publish);
         };
+        if eventlog::is_file(&source.channel) {
+            return self.search_file(source, limit, cancel, publish);
+        }
         if !searchable.contains(&*source.channel) {
             return Err(TraceError {
                 kind: ErrorKind::NotIndexed,
@@ -333,6 +488,45 @@ impl Reader {
             limit,
             cancel,
             publish,
+        )
+    }
+
+    /// Reads the messages of a file one by one, because files have no index.
+    fn search_file(
+        &self,
+        source: &Source,
+        limit: usize,
+        cancel: &Cancellation,
+        publish: Publish<'_>,
+    ) -> Result<(), TraceError> {
+        let mut matcher = TextMatcher::new(self.filter.text.as_deref().unwrap_or_default())?;
+        // The position counts the matches, so the ones of earlier pages are found again.
+        // shortcut: a later page repeats the search, store the file position if that is too slow.
+        let start = Source {
+            next: None,
+            skip: 0,
+            ..source.clone()
+        };
+        let mut skip = usize::try_from(source.skip).unwrap_or(usize::MAX);
+        let mut left = limit;
+        eventlog::read_documents(
+            &start,
+            &self.filter,
+            true,
+            usize::MAX,
+            cancel,
+            |documents| {
+                let mut found = matcher.retain(documents)?;
+                let skipped = skip.min(found.len());
+                skip -= skipped;
+                found.drain(..skipped);
+                found.truncate(left);
+                left -= found.len();
+                if !found.is_empty() {
+                    publish(found)?;
+                }
+                Ok(left > 0)
+            },
         )
     }
 }

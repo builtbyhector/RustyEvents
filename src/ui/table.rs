@@ -16,15 +16,17 @@ impl WinTrace {
         } else {
             0.0
         };
-        let provider = (full - 384.0 - channel).max(80.0);
-        let widths = [104.0, 142.0, channel, provider, 64.0, 74.0];
+        // A narrow window leaves the record number to the details.
+        let record = if full - channel < 500.0 { 0.0 } else { 74.0 };
+        let provider = (full - 310.0 - record - channel).max(80.0);
+        let widths = [104.0, 142.0, channel, provider, 64.0, record];
         let titles = [
-            text::SEVERITY,
-            text::UTC,
-            if channel > 0.0 { text::CHANNEL } else { "" },
-            text::PROVIDER,
-            text::EVENT_ID,
-            text::RECORD,
+            text::severity(),
+            text::utc(),
+            if channel > 0.0 { text::channel() } else { "" },
+            text::provider(),
+            text::event_id(),
+            text::record(),
         ];
         let cells: Vec<_> = titles
             .into_iter()
@@ -48,7 +50,11 @@ impl WinTrace {
         let output = area.show_rows(ui, theme::ROW_HEIGHT, self.rows.len(), |ui, range| {
             for index in range {
                 let event = &self.rows[index];
-                let active = self.selected.as_ref() == Some(event);
+                let active = if self.marked.is_empty() {
+                    self.selected.as_ref() == Some(event)
+                } else {
+                    self.is_marked(event)
+                };
                 let time = event
                     .time
                     .map_or_else(|| text::MISSING.into(), |time| time.to_string());
@@ -59,7 +65,15 @@ impl WinTrace {
                     (level.as_str(), theme::level_color(event.level)),
                     (&time, theme::INK),
                     (text::short_name(&event.channel), theme::MUTED),
-                    (&event.provider, theme::INK),
+                    (
+                        // The common prefix would hide the rest of the name.
+                        if provider < 260.0 {
+                            text::short_name(&event.provider)
+                        } else {
+                            &event.provider
+                        },
+                        theme::INK,
+                    ),
                     (&event_id, theme::INK),
                     (&record, theme::MUTED),
                 ];
@@ -76,23 +90,23 @@ impl WinTrace {
                     ui.painter().rect_filled(mark, 0.0, theme::ACCENT);
                 }
                 if response.clicked() {
-                    chosen = Some(index);
+                    chosen = Some((index, ui.input(|input| input.modifiers)));
                 }
                 response.context_menu(|ui| {
                     let inputs = &mut self.inputs;
-                    if ui.button(text::FILTER_ID).clicked() {
+                    if ui.button(text::filter_id()).clicked() {
                         inputs.event_id = event_id;
                         narrowed = true;
                     }
-                    if ui.button(text::FILTER_PROVIDER).clicked() {
+                    if ui.button(text::filter_provider()).clicked() {
                         inputs.provider = event.provider.to_string();
                         narrowed = true;
                     }
-                    if ui.button(text::FILTER_LEVEL).clicked() {
+                    if ui.button(text::filter_this_level()).clicked() {
                         inputs.level = event.level;
                         narrowed = true;
                     }
-                    if ui.button(text::FILTER_COMPUTER).clicked() {
+                    if ui.button(text::filter_computer()).clicked() {
                         inputs.computer = event.computer.to_string();
                         narrowed = true;
                     }
@@ -111,8 +125,8 @@ impl WinTrace {
         });
         self.scroll_offset = output.state.offset.y;
         self.viewport_height = output.inner_rect.height();
-        if let Some(index) = chosen {
-            self.select(self.rows[index].clone());
+        if let Some((index, modifiers)) = chosen {
+            self.choose(index, modifiers);
         }
         if narrowed {
             self.filters_open = true;
@@ -124,15 +138,15 @@ impl WinTrace {
 
     fn empty_table(&self, ui: &mut Ui) {
         let message = match self.page_state {
-            PageState::Ready => text::NO_EVENTS,
-            PageState::Failed(error) if error.kind == ErrorKind::NotIndexed => text::INDEX_NEEDED,
+            PageState::Ready => text::no_events(),
+            PageState::Failed(error) if error.kind == ErrorKind::NotIndexed => text::index_needed(),
             _ => return,
         };
         ui.add_space(12.0);
         ui.label(message);
-        if message == text::INDEX_NEEDED {
+        if message == text::index_needed() {
             ui.add_space(4.0);
-            ui.colored_label(theme::MUTED, text::INDEX_SCOPE);
+            ui.colored_label(theme::MUTED, text::index_scope());
         }
     }
 
@@ -155,7 +169,15 @@ impl WinTrace {
         let index = current.map_or(0, |index| {
             (index as i64 + step).clamp(0, self.rows.len() as i64 - 1) as usize
         });
-        self.select(self.rows[index].clone());
+        // Shift extends the selection, as with the mouse.
+        let shift = ctx.input(|input| input.modifiers.shift);
+        self.choose(
+            index,
+            Modifiers {
+                shift,
+                ..Modifiers::NONE
+            },
+        );
         self.reveal(index);
     }
 

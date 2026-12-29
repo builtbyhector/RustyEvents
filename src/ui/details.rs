@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, Label, RichText, ScrollArea, Ui};
 
-use super::{NEARBY_MINUTES, WinTrace, text, theme};
+use super::{NEARBY_MINUTES, WinTrace, is_channel, text, theme};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum DetailTab {
@@ -13,12 +13,12 @@ pub(super) enum DetailTab {
 impl WinTrace {
     pub(super) fn details(&mut self, ui: &mut Ui) {
         let Some(selected) = &self.selected else {
-            ui.colored_label(theme::MUTED, text::SELECT_EVENT);
+            ui.colored_label(theme::MUTED, text::select_event());
             return;
         };
         let mut nearby = None;
         ui.horizontal_wrapped(|ui| {
-            ui.selectable_value(&mut self.tab, DetailTab::Message, text::MESSAGE);
+            ui.selectable_value(&mut self.tab, DetailTab::Message, text::message());
             ui.selectable_value(&mut self.tab, DetailTab::Xml, text::XML);
             let body = self.detail.as_ref().and_then(|detail| {
                 let detail = detail.as_ref().ok()?;
@@ -28,19 +28,21 @@ impl WinTrace {
                 }
             });
             if ui
-                .add_enabled(body.is_some(), egui::Button::new(text::COPY))
+                .add_enabled(body.is_some(), egui::Button::new(text::copy()))
                 .clicked()
                 && let Some(body) = body
             {
                 ui.ctx().copy_text(body.clone());
             }
             ui.separator();
-            ui.label(text::NEARBY).on_hover_text(text::NEARBY_HINT);
+            ui.label(text::nearby_events())
+                .on_hover_text(text::nearby_hint());
             for minutes in NEARBY_MINUTES {
-                let enabled = selected.time.is_some() && self.catalog.complete;
+                let ready = self.catalog.complete || !is_channel(&selected.channel);
+                let enabled = selected.time.is_some() && ready;
                 if ui
                     .add_enabled(enabled, egui::Button::new(text::plus_minus(minutes)))
-                    .on_hover_text(text::NEARBY_HINT)
+                    .on_hover_text(text::nearby_hint())
                     .clicked()
                 {
                     nearby = Some((selected.clone(), minutes));
@@ -54,7 +56,7 @@ impl WinTrace {
             None => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(text::LOADING);
+                    ui.label(text::loading());
                 });
             }
             Some(Err(error)) => {
@@ -62,8 +64,8 @@ impl WinTrace {
             }
             Some(Ok(detail)) => {
                 let (body, explanation) = match self.tab {
-                    DetailTab::Message => (&detail.message, text::MESSAGE_UNAVAILABLE),
-                    DetailTab::Xml => (&detail.xml, text::XML_UNAVAILABLE),
+                    DetailTab::Message => (&detail.message, text::message_unavailable()),
+                    DetailTab::Xml => (&detail.xml, text::xml_unavailable()),
                 };
                 match body {
                     Ok(body) => {

@@ -15,7 +15,7 @@ Usa el mismo equipo, versión de Windows, cuenta, configuración energética, ca
 | Página de búsqueda | Mismo benchmark de FTS5, líneas `fts5_page` | Apertura de la conexión y página de 512 eventos. `first_us` es el tiempo hasta el primer lote y `elapsed_us` hasta completar la página. |
 | Fases de FTS5 | Mismo benchmark de FTS5, líneas `fts5_phase` | Total, recorrido, puntuación y orden por relevancia de todas las coincidencias, que el visor no ejecuta. |
 
-`WINTRACE_BENCH_CHANNEL` selecciona el canal para el benchmark nativo y su valor por defecto es System. Admite varios canales separados por `;` y `*` para todos los que contienen eventos. Para mensajes, `WINTRACE_BENCH_EVENT_ID` permite elegir un ID de la primera página cuyo proveedor tenga recursos disponibles. `WINTRACE_BENCH_DOCUMENTS` cambia el tamaño de la carga FTS5. Los documentos sintéticos se generan exclusivamente en el benchmark y el visor no los utiliza.
+`WINTRACE_BENCH_CHANNEL` selecciona el canal para el benchmark nativo y su valor por defecto es System. Admite varios canales separados por `;`, `*` para todos los que contienen eventos y la ruta completa de un archivo EVTX con barras invertidas. Para mensajes, `WINTRACE_BENCH_EVENT_ID` permite elegir un ID de la primera página cuyo proveedor tenga recursos disponibles. `WINTRACE_BENCH_DOCUMENTS` cambia el tamaño de la carga FTS5. Los documentos sintéticos se generan exclusivamente en el benchmark y el visor no los utiliza.
 
 ### Caché fría y caliente
 
@@ -35,6 +35,57 @@ Con `WINTRACE_DEBUG=1`, el visor registra el tiempo desde la entrada en `main` h
 | RAM en reposo | < 50 MB |
 | Ejecutable | < 25 MB |
 | Búsqueda indexada en un millón de eventos | < 100 ms |
+
+## Resultados de 0.1.0-rc.1
+
+Sesión del 29 de diciembre de 2026 en el mismo equipo. Cada fila compara la versión `37415c9` con la candidata, alternando los ejecutables.
+
+| Operación | `37415c9` | 0.1.0-rc.1 |
+|---|---:|---:|
+| 512 resúmenes de System, n = 30 | 10,46 ms (8,62–14,81) | 10,22 ms (8,32–14,14) |
+| Última página de System, n = 30 | 3,27 ms (2,26–4,29) | 2,63 ms (2,34–4,50) |
+| Mensaje de un evento, n = 30 | 0,76 ms (0,61–1,53) | 0,82 ms (0,62–1,29) |
+| 2048 eventos con mensaje, n = 10 | 537 ms (489–556) | 533 ms (501–571) |
+| Arranque hasta los primeros eventos, n = 3 | 447–463 ms | 435–482 ms |
+| CPU del proceso en los primeros 3 s, n = 3 | 1,84–2,13 s | **0,81–0,92 s** |
+| CPU en reposo durante 4 s, n = 3 | 0–16 ms | 0 ms |
+| Memoria residente en reposo, n = 3 | 76,8–81,5 MB | 78,8–80,2 MB |
+| Memoria privada en reposo, n = 3 | 101,4–102,5 MB | 102,1–103,4 MB |
+| Ejecutable, con el runtime de C incluido en la candidata | unos 7,57 MB | 8,50 MB |
+
+Las lecturas no cambian de forma apreciable. La CPU inicial baja porque el recuento completo ya no es automático.
+
+| Archivo EVTX de 15 934 eventos y 21 MB | Resultado |
+|---|---:|
+| Primera página, n = 10 | 15,3 ms (12,3–17,6) |
+| Última página, la 32, n = 10 | 5,5 ms (4,8–8,3) |
+| Recuento completo, n = 10 | 365 ms (325–450) |
+| Búsqueda en mensajes sin coincidencias, una muestra | 3,3 s |
+
+| Exportación a JSON con mensajes, una muestra | Eventos | Tamaño | Tiempo |
+|---|---:|---:|---:|
+| System | 37 496 | 15,8 MB | 12,5 s |
+| Archivo EVTX | 15 934 | 15,2 MB | 5,1 s |
+| System y Application | 53 431 | 30,9 MB | 21,1 s |
+
+Casi todo el tiempo de una exportación corresponde a los mensajes, unos 0,33 ms por evento.
+
+### Ráfagas en directo
+
+Un programa externo escribió 30 000 eventos sintéticos con `ReportEvent` en `Key Management Service`, un registro que estaba vacío. Los 10 000 primeros llegaron a 250 por segundo durante 40 s y los 20 000 restantes sin pausa, a 8980 por segundo durante 2,2 s. A la vez, la ventana y un segundo proceso con el mismo servicio recibían los eventos en directo.
+
+| Medida | Resultado |
+|---|---:|
+| Eventos recibidos por el servicio y mostrados en el contador de la ventana | 30 000 y 30 000 |
+| Eventos perdidos, duplicados o fuera de orden en el servicio | 0 |
+| Mayor retraso entre la escritura y la recepción en el servicio | 208 ms |
+| CPU de la ventana a 250 eventos por segundo | 141–328 ms cada 5 s |
+| CPU de la ventana en el intervalo del pico | 2,34 s |
+| Memoria residente de la ventana | 81,3 → 83,1 MB |
+| Handles de la ventana | 399 → 395 |
+| Fotogramas de más de 16 ms durante la prueba | 0 |
+
+No hubo fallos que corregir. La prueba dura 42 s y no cubre un registro que se llena y sobrescribe eventos durante la ráfaga, varias horas de actividad ni la pausa con más de 10 000 eventos pendientes.
 
 ## Resultados con varios canales y eventos en directo
 
@@ -66,7 +117,7 @@ Una pasada de FTS5 con un millón de documentos dio valores similares en ambas v
 
 En la ventana, la primera página de todos los canales tardó entre 240 y 435 ms al abrirla por primera vez y unos 107 ms al repetirla. El modo en directo sobre todos los canales usó siete suscripciones, no consumió CPU medible en 20 s sin eventos y ocupó 82 MB residentes. Tras activarlo y desactivarlo seis veces, el proceso mantuvo 396 handles.
 
-Quedan pendientes las ráfagas sostenidas de eventos en directo, un registro real de un millón de eventos y otros equipos.
+Quedan pendientes un registro real de un millón de eventos y otros equipos.
 
 ## Resultados con índice persistente
 

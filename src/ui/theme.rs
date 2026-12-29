@@ -1,7 +1,9 @@
 //! Colors and painting helpers shared by the views.
 
 use eframe::egui::{
-    self, Align2, Color32, FontId, Rect, Response, RichText, Sense, Ui, pos2, vec2,
+    self, Color32, FontId, Rect, Response, RichText, Sense, Ui, pos2,
+    text::{LayoutJob, TextWrapping},
+    vec2,
 };
 
 pub(super) const BASE: Color32 = Color32::from_rgb(16, 23, 31);
@@ -93,13 +95,15 @@ pub(super) fn paint_cells(ui: &Ui, rect: Rect, cells: &[Cell<'_>]) {
         let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(*width, rect.height()));
         let clip = cell.intersect(rect).shrink2(vec2(5.0, 0.0));
         if clip.is_positive() {
-            ui.painter().with_clip_rect(clip).text(
-                pos2(clip.left(), clip.center().y),
-                Align2::LEFT_CENTER,
-                value,
+            let mut job = LayoutJob::simple_singleline(
+                (*value).to_owned(),
                 FontId::proportional(12.0),
                 *color,
             );
+            job.wrap = TextWrapping::truncate_at_width(clip.width());
+            let galley = ui.painter().layout_job(job);
+            let top = clip.center().y - galley.size().y / 2.0;
+            ui.painter().galley(pos2(clip.left(), top), galley, *color);
         }
         x += width;
     }

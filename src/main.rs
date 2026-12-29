@@ -17,16 +17,26 @@ fn main() -> eframe::Result {
         })
         .without_time()
         .init();
+    let config = wintrace::indexer::IndexConfig::from_env();
+    let preferences = ui::Preferences::load(&ui::Preferences::path(&config));
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1120.0, 730.0])
+            .with_inner_size(preferences.window.unwrap_or([1120.0, 730.0]))
+            .with_maximized(preferences.maximized)
             .with_min_inner_size([760.0, 480.0]),
         ..Default::default()
     };
     eframe::run_native(
         "WinTrace",
         options,
-        Box::new(|cc| Ok(Box::new(ui::WinTrace::new(cc, started)?))),
+        Box::new(|cc| {
+            Ok(Box::new(ui::WinTrace::new(
+                cc,
+                started,
+                config,
+                preferences,
+            )?))
+        }),
     )
 }
 

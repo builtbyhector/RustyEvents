@@ -35,6 +35,8 @@ pub struct IndexConfig {
     pub directory: PathBuf,
     /// Bounds for each database.
     pub limits: IndexLimits,
+    /// Whether indexes are read and written. They stay untouched otherwise.
+    pub enabled: bool,
 }
 
 impl IndexConfig {
@@ -60,6 +62,8 @@ impl IndexConfig {
                 max_bytes: megabytes("WINTRACE_INDEX_MAX_MB").unwrap_or(default.max_bytes),
                 cache_bytes: megabytes("WINTRACE_INDEX_CACHE_MB").unwrap_or(default.cache_bytes),
             },
+            // The directory belongs to the user, whose other programs can replace it.
+            enabled: !access::is_elevated(),
         }
     }
 
@@ -80,6 +84,9 @@ impl IndexConfig {
 
     /// Lists the channels that have a database, which is what enables them.
     fn channels(&self) -> Vec<String> {
+        if !self.enabled {
+            return Vec::new();
+        }
         let Ok(entries) = fs::read_dir(&self.directory) else {
             return Vec::new();
         };
@@ -293,6 +300,9 @@ impl Indexer {
     }
 
     pub(crate) fn enable(&self, channel: String) {
+        if !self.0.config.enabled {
+            return;
+        }
         let mut queue = self.0.queue.lock().unwrap();
         let state = queue
             .channels
@@ -399,7 +409,10 @@ impl Shared {
                 };
                 // The marker follows the state here, away from the lock and the UI thread.
                 let marker = self.config.marker(&channel);
-                if state == IndexState::Disabled {
+                // A channel can become restricted at any time, also while its index is
+                // paused or up to date. The update then deletes the data.
+                let restricted = matches!(eventlog::allows_index(&channel), Ok(false));
+                if state == IndexState::Disabled && !restricted {
                     if bytes > 0
                         && !marker.exists()
                         && let Err(error) = fs::write(&marker, [])
@@ -412,6 +425,7 @@ impl Shared {
                 let extent = eventlog::extent(&channel).ok();
                 if let IndexState::Ready(count) | IndexState::Syncing(count) = state
                     && count > 0
+                    && !restricted
                     && extent.is_some()
                     && unchanged.get(&channel) == extent.as_ref()
                 {

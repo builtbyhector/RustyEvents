@@ -3,10 +3,10 @@
 use eframe::egui::{Align2, Button, FontId, Rect, RichText, ScrollArea, Sense, Ui, pos2, vec2};
 use wintrace::{
     analysis::{Analysis, Bar, GroupKey, Occurrences},
-    domain::EventTime,
+    domain::{EventFilter, EventTime},
 };
 
-use super::{Scope, WinTrace, text, theme};
+use super::{PageState, Scope, WinTrace, text, theme};
 
 const BARS: usize = 160;
 const BARS_HEIGHT: f32 = 34.0;
@@ -38,6 +38,52 @@ impl WinTrace {
     pub(super) fn analyse(&mut self) {
         self.analysis_job = None;
         self.analysis_job = Some(self.service.analyse(&self.request));
+    }
+
+    /// Obtains the figures if they are free, or if the view or the user needs them.
+    ///
+    /// Reading every event of a query takes seconds of processor time in large
+    /// channels, so by default it waits for a request.
+    pub(super) fn summarize(&mut self) {
+        let ready = matches!(self.page_state, PageState::Ready);
+        if self.analysis.is_none()
+            && ready
+            && self.previous.is_empty()
+            && self.older.is_none()
+            && self.live.is_none()
+        {
+            // The only page already holds every match.
+            let mut analysis = Analysis::default();
+            for event in &self.rows {
+                analysis.add(event.clone());
+            }
+            analysis.complete = true;
+            self.analysis = Some(analysis);
+        } else if self.analysis.is_none()
+            && self.analysis_job.is_none()
+            && ready
+            && (self.grouped || self.preferences.automatic_summary)
+        {
+            self.analyse();
+        }
+        self.update_summary();
+    }
+
+    /// Number of matches that Windows already reported, for queries without filters.
+    fn known_total(&self) -> Option<u64> {
+        if *self.request.filter() != EventFilter::default() || !self.failures.is_empty() {
+            return None;
+        }
+        self.request
+            .channels()
+            .map(|name| {
+                let channel = self.catalog.channels.iter().find(|it| it.name == *name);
+                let file = self.files.iter().find(|file| file.path == *name);
+                channel
+                    .and_then(|channel| channel.records)
+                    .or_else(|| file?.records.ok())
+            })
+            .sum()
     }
 
     pub(super) fn poll_analysis(&mut self) {
@@ -102,13 +148,25 @@ impl WinTrace {
     /// Total, severity and timeline over the table.
     pub(super) fn summary_strip(&mut self, ui: &mut Ui) {
         let mut level = None;
-        ui.horizontal(|ui| {
+        let mut calculate = false;
+        ui.horizontal_wrapped(|ui| {
             ui.set_min_height(20.0);
             let running = self.analysis_job.is_some();
             let Some(analysis) = &self.analysis else {
                 if running {
                     ui.spinner();
-                    ui.colored_label(theme::MUTED, text::COUNTING);
+                    ui.colored_label(theme::MUTED, text::counting());
+                    if ui.small_button(text::cancel()).clicked() {
+                        self.analysis_job = None;
+                    }
+                } else if matches!(self.page_state, PageState::Ready) {
+                    if let Some(total) = self.known_total().filter(|_| self.live.is_none()) {
+                        ui.strong(text::total(total, false));
+                    }
+                    calculate = ui
+                        .button(text::calculate_summary())
+                        .on_hover_text(text::calculate_summary_hint())
+                        .clicked();
                 }
                 return;
             };
@@ -116,11 +174,11 @@ impl WinTrace {
             let total = RichText::new(text::total(analysis.total, partial)).strong();
             let total = ui.label(total);
             if partial && !running {
-                total.on_hover_text(text::PARTIAL);
+                total.on_hover_text(text::partial());
             }
             if running {
                 ui.spinner();
-                if ui.small_button(text::CANCEL).clicked() {
+                if ui.small_button(text::cancel()).clicked() {
                     self.analysis_job = None;
                 }
             }
@@ -131,12 +189,19 @@ impl WinTrace {
                 let label = RichText::new(label).size(12.0).color(color);
                 let chip = ui
                     .add_enabled(severity.is_some(), Button::selectable(active, label))
-                    .on_hover_text(text::LEVEL_HINT);
+                    .on_hover_text(text::level_hint());
                 if chip.clicked() {
                     level = Some(if active { None } else { *severity });
                 }
             }
         });
+        if calculate {
+            self.analyse();
+        }
+        if self.analysis.is_none() && self.analysis_job.is_none() {
+            ui.add_space(4.0);
+            return;
+        }
         let range = self.timeline(ui);
         ui.add_space(4.0);
         if let Some(level) = level {
@@ -250,8 +315,14 @@ impl WinTrace {
         } else {
             0.0
         };
-        let provider = (full - 516.0 - channel).max(80.0);
-        let widths = [84.0, 104.0, 60.0, provider, channel, 134.0, 134.0];
+        // A narrow window keeps the columns that sort the table and leaves out the first date.
+        let (count, id, first) = if full < 720.0 {
+            (60.0, 52.0, 0.0)
+        } else {
+            (84.0, 60.0, 134.0)
+        };
+        let provider = (full - count - id - first - 238.0 - channel).max(40.0);
+        let widths = [count, 104.0, id, provider, channel, first, 134.0];
         let mark = |order| {
             if self.summary.order == order {
                 " ⬇"
@@ -259,15 +330,15 @@ impl WinTrace {
                 ""
             }
         };
-        let count = format!("{}{}", text::OCCURRENCES, mark(GroupOrder::Count));
-        let last = format!("{}{}", text::LAST_SEEN, mark(GroupOrder::Last));
+        let count = format!("{}{}", text::occurrences(), mark(GroupOrder::Count));
+        let last = format!("{}{}", text::last_seen(), mark(GroupOrder::Last));
         let titles = [
             count.as_str(),
-            text::SEVERITY,
-            text::EVENT_ID,
-            text::PROVIDER,
-            if channel > 0.0 { text::CHANNEL } else { "" },
-            text::FIRST_SEEN,
+            text::severity(),
+            text::event_id(),
+            text::provider(),
+            if channel > 0.0 { text::channel() } else { "" },
+            text::first_seen(),
             &last,
         ];
         let cells: Vec<_> = titles
@@ -276,7 +347,7 @@ impl WinTrace {
             .map(|(title, width)| (title, theme::MUTED, width))
             .collect();
         let (rect, response) = theme::header(ui, &cells);
-        let response = response.on_hover_text(text::GROUP_ORDER_HINT);
+        let response = response.on_hover_text(text::group_order_hint());
         if response.clicked()
             && let Some(position) = response.interact_pointer_pos()
         {
@@ -290,11 +361,12 @@ impl WinTrace {
             self.update_summary();
         }
         if self.summary.limited {
-            ui.colored_label(theme::WARNING, text::GROUPS_LIMITED);
+            ui.colored_label(theme::WARNING, text::groups_limited());
         }
-        if self.summary.groups.is_empty() && self.analysis_job.is_none() {
+        if self.summary.groups.is_empty() && self.analysis.is_some() && self.analysis_job.is_none()
+        {
             ui.add_space(12.0);
-            ui.label(text::NO_EVENTS);
+            ui.label(text::no_events());
         }
         let mut chosen = None;
         ScrollArea::vertical()
@@ -315,7 +387,7 @@ impl WinTrace {
                         };
                         let (first, last) = (time(group.first), time(group.last));
                         // Two names can only be shortened to the same one across channels.
-                        let provider = if channel > 0.0 {
+                        let provider = if channel > 0.0 || provider < 260.0 {
                             text::short_name(&key.provider)
                         } else {
                             &key.provider

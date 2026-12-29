@@ -1,7 +1,15 @@
 # Historial de cambios
 
-## Sin publicar
+## 0.1.0-rc.1 · Sin publicar
 
+- Archivos EVTX locales con los mismos filtros, agrupación y detalles que un canal.
+- Exportación a CSV y JSON de todos los resultados o de los eventos seleccionados, con progreso y cancelación.
+- Interfaz en español e inglés, según el idioma de Windows o el que elija el usuario.
+- Preferencias entre sesiones: idioma, resumen automático, canales, ventana y paneles.
+- El resumen de coincidencias se calcula bajo demanda. La CPU del arranque se reduce a menos de la mitad.
+- Un proceso elevado no lee ni escribe índices ni preferencias. Un canal que pasa a ser restringido pierde su índice aunque esté en pausa o no reciba eventos.
+- El ejecutable no necesita el paquete redistribuible de Visual C++.
+- Controles accesibles para lectores de pantalla, cabecera adaptada a ventanas estrechas y textos con puntos suspensivos en vez de cortados.
 - Primer visor nativo de WinTrace con enumeración de canales, consultas de solo lectura y estados de acceso restringido.
 - Lista virtualizada, paginación, carga progresiva, filtros por ID y nivel, y cancelación.
 - Mensajes de proveedores y XML solicitados bajo demanda.
@@ -12,7 +20,7 @@
 - Índices con permisos propios. Security y los demás canales restringidos no se pueden indexar.
 - Panel de índices con estado, tamaño, pausa y eliminación por canal.
 - Consulta de uno, varios o todos los canales a la vez, en orden cronológico y con el canal de cada evento.
-- Total de coincidencias, distribución por nivel y línea temporal, calculados en segundo plano.
+- Total de coincidencias, distribución por nivel y línea temporal.
 - Modo en directo con pausa, filtros activos y aviso de eventos nuevos.
 - Agrupación de eventos repetidos con recuento, primera y última aparición.
 - Eventos cercanos en el tiempo en todos los canales y regreso a la consulta anterior.

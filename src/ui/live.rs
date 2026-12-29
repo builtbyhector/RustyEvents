@@ -13,7 +13,7 @@ use wintrace::{
     service::{LiveUpdate, Request},
 };
 
-use super::{PageState, Scope, WinTrace, poll_once, text, theme};
+use super::{PageState, Scope, WinTrace, is_channel, poll_once, text, theme};
 
 /// Rows kept while events arrive. The oldest ones leave the table, not Windows.
 const MAX_ROWS: usize = 10_000;
@@ -73,7 +73,12 @@ impl WinTrace {
                 .filter(|channel| channel.subscribable)
                 .map(|channel| channel.name.clone())
                 .collect(),
-            Scope::Channels(channels) => channels.clone(),
+            // Files do not receive events.
+            Scope::Channels(channels) => channels
+                .iter()
+                .filter(|name| is_channel(name))
+                .cloned()
+                .collect(),
         };
         let mut live = Live::default();
         match self.service.live(channels, self.request.filter().clone()) {
@@ -176,7 +181,11 @@ impl WinTrace {
         if live.uncounted.is_empty() {
             return;
         }
-        if self.analysis_job.is_none() {
+        let failed = matches!(self.page_state, PageState::Failed(_));
+        if self.analysis_job.is_none() && self.analysis.is_none() && !failed {
+            // Nobody has asked for the figures. They will include these events if someone does.
+            live.uncounted.clear();
+        } else if self.analysis_job.is_none() {
             // A search without an index has no figures of its own.
             let analysis = self.analysis.get_or_insert_with(|| {
                 let mut empty = Analysis::default();
@@ -202,9 +211,9 @@ impl WinTrace {
         };
         // Laid out from right to left.
         let label = if live.paused {
-            text::RESUME
+            text::resume()
         } else {
-            text::PAUSE
+            text::pause()
         };
         if live.job.is_some() && ui.button(label).clicked() {
             live.paused = !live.paused;
@@ -218,7 +227,11 @@ impl WinTrace {
             (None, true) => (text::live_paused(live.pending.len()), theme::WARNING),
             (None, false) => (text::live_received(live.received), theme::ACCENT),
         };
-        ui.add(egui::Label::new(RichText::new(status).color(color)).truncate());
+        ui.scope(|ui| {
+            // A long error leaves room for the title.
+            ui.set_max_width(ui.available_width() * 0.6);
+            ui.add(egui::Label::new(RichText::new(status).color(color)).truncate());
+        });
         if self.scroll_offset < 1.0 {
             live.unseen = 0;
         }

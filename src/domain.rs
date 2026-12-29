@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// cleared externally.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EventSummary {
-    /// Channel that was queried. Forwarded events name another one in their XML.
+    /// Channel or file that was queried. Its events can name another channel in their XML.
     pub channel: Arc<str>,
     /// Record number within the channel.
     pub record_id: u64,
@@ -190,6 +190,8 @@ pub enum ErrorKind {
     IndexForbidden,
     /// The channel has no index that can answer a text search yet.
     NotIndexed,
+    /// The destination of an export could not be written.
+    Export,
     /// The local index could not be read or written.
     Storage,
     /// The local index reached its configured size limit.

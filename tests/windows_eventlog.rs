@@ -4,6 +4,7 @@
 
 use std::{
     fs,
+    path::Path,
     process::Command,
     sync::mpsc::TryRecvError,
     thread,
@@ -11,11 +12,13 @@ use std::{
 };
 
 use wintrace::{
+    access,
     domain::{Cancellation, ErrorKind, EventFilter, EventSummary, TraceError},
     eventlog::{self, PRIMARY_CHANNELS},
+    export::ExportFormat,
     indexer::{IndexConfig, IndexState},
     paging::{PAGE_SIZE, PageEdges, PageRequest},
-    service::{EventService, LiveUpdate, PageUpdate, Request},
+    service::{EventService, ExportSource, ExportUpdate, LiveUpdate, PageUpdate, Request},
     storage::IndexLimits,
 };
 
@@ -209,6 +212,7 @@ fn indexes_a_real_channel_searches_it_and_deletes_it() {
             max_events: 300,
             ..Default::default()
         },
+        enabled: true,
     };
     let service = EventService::new(config.clone(), || {}).unwrap();
     assert_eq!(service.index_state("System"), None);
@@ -339,6 +343,7 @@ fn receives_new_events_that_match_the_filter_until_it_is_dropped() {
     let config = IndexConfig {
         directory: std::env::temp_dir().join("wintrace-live-unused"),
         limits: IndexLimits::default(),
+        enabled: true,
     };
     let service = EventService::new(config, || {}).unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -377,6 +382,188 @@ fn receives_new_events_that_match_the_filter_until_it_is_dropped() {
         assert!(detail.message.unwrap().contains("HostApplication"));
         // The next iteration only starts if dropping this request wakes the worker.
     }
+}
+
+fn unindexed_service() -> EventService {
+    let config = IndexConfig {
+        directory: std::env::temp_dir().join("wintrace-unused"),
+        limits: IndexLimits::default(),
+        enabled: false,
+    };
+    EventService::new(config, || {}).unwrap()
+}
+
+fn whole_page(service: &EventService, request: PageRequest) -> (Vec<EventSummary>, PageEdges) {
+    let page = service.page(request);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut rows = Vec::new();
+    loop {
+        match receive(&page, deadline) {
+            PageUpdate::Batch(batch) => rows.extend(batch),
+            PageUpdate::Finished(edges) => return (rows, edges),
+        }
+    }
+}
+
+fn export(service: &EventService, path: &Path, source: ExportSource, format: ExportFormat) -> u64 {
+    let job = service.export_to(path.into(), source, format);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if let ExportUpdate::Finished { events, failures } = receive(&job, deadline) {
+            assert_eq!(failures, 0);
+            return events;
+        }
+    }
+}
+
+#[test]
+fn reads_searches_and_exports_an_evtx_file_like_its_channel() {
+    let directory = std::env::temp_dir().join(format!("wintrace-files-{}", std::process::id()));
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("copia ñ.evtx");
+    let (newest, _) = read(&PageRequest::first(["System"], EventFilter::default())).unwrap();
+    let last = newest[0].record_id;
+    let status = Command::new("wevtutil")
+        .args(["epl", "System"])
+        .arg(&path)
+        .arg(format!(
+            "/q:*[System[EventRecordID>{} and EventRecordID<={last}]]",
+            last.saturating_sub(1300)
+        ))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let other = directory.join("other.evtx");
+    fs::write(&other, "not an event log").unwrap();
+
+    let opened =
+        EventService::open_files(&[path.clone(), other], &Cancellation::default()).unwrap();
+    let records = *opened[0].records.as_ref().unwrap();
+    assert!(opened[1].records.is_err());
+    let file = opened[0].path.clone();
+    assert!(!eventlog::allows_index(&file).unwrap());
+
+    // The pages cover the file once and agree with the channel.
+    let service = unindexed_service();
+    let all = PageRequest::first([file.clone()], EventFilter::default());
+    let mut rows = Vec::new();
+    let mut request = all.clone();
+    loop {
+        let (page, edges) = whole_page(&service, request);
+        rows.extend(page);
+        let Some(older) = edges.older else { break };
+        request = all.resume(&older);
+    }
+    assert_eq!(rows.len() as u64, records);
+    assert!(
+        rows.windows(2)
+            .all(|pair| pair[0].record_id > pair[1].record_id)
+    );
+    for (copy, original) in rows.iter().zip(&newest) {
+        assert_eq!(copy.record_id, original.record_id);
+        assert_eq!(copy.time, original.time);
+        assert_eq!(copy.provider, original.provider);
+    }
+
+    // A search in the file finds the event that has the word, over several pages too.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let (event, word) = rows
+        .iter()
+        .rev()
+        .take(50)
+        .find_map(|event| {
+            let detail = receive(&service.detail(event.clone()), deadline);
+            let message = detail.message.ok()?;
+            let word = message
+                .split(|character: char| !character.is_alphanumeric())
+                .find(|word| word.len() > 4)?;
+            Some((event.clone(), word.to_owned()))
+        })
+        .expect("the file must contain an event with a message for this test");
+    let search = PageRequest::first(
+        [file.clone()],
+        EventFilter {
+            text: Some(word),
+            ..Default::default()
+        },
+    );
+    let mut found = Vec::new();
+    let mut request = search.clone();
+    loop {
+        let (page, edges) = whole_page(&service, request);
+        found.extend(page);
+        let Some(older) = edges.older else { break };
+        request = search.resume(&older);
+    }
+    assert!(found.contains(&event));
+    assert!(
+        found
+            .windows(2)
+            .all(|pair| pair[0].record_id > pair[1].record_id)
+    );
+
+    // Both formats hold every match in order, and a selection only its own events.
+    let json = directory.join("all.json");
+    let source = ExportSource::Query(all.clone());
+    assert_eq!(export(&service, &json, source, ExportFormat::Json), records);
+    let text = fs::read_to_string(&json).unwrap();
+    let lines: Vec<_> = text.lines().filter(|line| line.starts_with('{')).collect();
+    assert_eq!(lines.len(), rows.len());
+    for (line, row) in lines.iter().zip(&rows) {
+        assert!(line.contains(&format!("\"record_id\":{},", row.record_id)));
+        assert!(line.contains("\"channel\":\"System\""));
+        assert!(!line.contains("\"message\":null"));
+    }
+    let csv = directory.join("some.csv");
+    let some = vec![newest[1].clone(), rows[0].clone(), newest[0].clone()];
+    let source = ExportSource::Events(some);
+    assert_eq!(export(&service, &csv, source, ExportFormat::Csv), 3);
+    let text = fs::read_to_string(&csv).unwrap();
+    assert!(text.starts_with("\u{feff}time_utc,"));
+    assert_eq!(text.matches("copia ñ.evtx").count(), 1);
+    assert_eq!(fs::read_dir(&directory).unwrap().count(), 4);
+    fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn a_channel_that_allows_an_index_is_readable_without_elevation() {
+    let mut allowed = 0;
+    for channel in eventlog::enumerate_channels(&Cancellation::default()).unwrap() {
+        if !eventlog::allows_index(&channel).unwrap_or(false) {
+            continue;
+        }
+        allowed += 1;
+        // Disabled and analytic channels fail for reasons other than permissions.
+        if let Err(error) = eventlog::extent(&channel) {
+            assert_ne!(error.kind, ErrorKind::AccessDenied, "{channel}");
+        }
+    }
+    assert!(allowed > 0);
+    assert!(!eventlog::allows_index("Security").unwrap());
+}
+
+/// Run it from a terminal opened as administrator with
+/// `cargo test --test windows_eventlog -- --ignored`.
+#[test]
+#[ignore = "needs an elevated terminal"]
+fn an_elevated_process_reads_security_but_leaves_the_indexes_alone() {
+    assert!(access::is_elevated(), "the terminal is not elevated");
+    read(&PageRequest::first(["Security"], EventFilter::default())).unwrap();
+    assert!(!eventlog::allows_index("Security").unwrap());
+    assert!(!IndexConfig::from_env().enabled);
+
+    let directory = std::env::temp_dir().join(format!("wintrace-admin-{}", std::process::id()));
+    let config = IndexConfig {
+        directory: directory.clone(),
+        limits: IndexLimits::default(),
+        enabled: false,
+    };
+    let service = EventService::new(config, || {}).unwrap();
+    service.enable_index("System");
+    service.sync_indexes();
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(service.index_state("System"), None);
+    assert!(!directory.exists());
 }
 
 fn receive<T>(request: &Request<T>, deadline: Instant) -> T {

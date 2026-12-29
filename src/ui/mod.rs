@@ -1,8 +1,10 @@
 //! Native egui presentation. All event operations use the application service.
 
 mod details;
+mod export;
 mod indexes;
 mod live;
+mod options;
 mod sidebar;
 mod summary;
 mod table;
@@ -12,7 +14,8 @@ mod toolbar;
 
 use std::{
     borrow::Cow,
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
+    path::PathBuf,
     sync::{Arc, mpsc::TryRecvError},
     time::{Duration, Instant},
 };
@@ -21,15 +24,17 @@ use eframe::egui::{self, Frame, Key, Modifiers};
 use wintrace::{
     analysis::Analysis,
     domain::{ErrorKind, EventDetail, EventFilter, EventSummary, EventTime, TraceError},
-    eventlog::PRIMARY_CHANNELS,
+    eventlog::{self, PRIMARY_CHANNELS},
     indexer::IndexConfig,
     paging::{PagePosition, PageRequest},
-    service::{Catalog, EventService, PageUpdate, Request},
+    service::{Catalog, EventService, OpenedFile, PageUpdate, Request},
 };
 
 use details::DetailTab;
+use export::Export;
 use indexes::IndexPanel;
 use live::Live;
+pub(crate) use options::Preferences;
 use sidebar::Sidebar;
 use summary::Summary;
 use toolbar::FilterInputs;
@@ -49,8 +54,8 @@ enum PageState {
     Failed(TraceError),
 }
 
-/// Channels that the user wants to see together.
-#[derive(Clone, PartialEq)]
+/// Channels and files that the user wants to see together.
+#[derive(Clone, Debug, PartialEq)]
 enum Scope {
     /// Every channel that holds events and can be read.
     All,
@@ -74,6 +79,14 @@ pub(super) struct WinTrace {
     catalog_error: Option<TraceError>,
     sidebar: Sidebar,
     indexes: IndexPanel,
+    /// Files opened in this session.
+    files: Vec<OpenedFile>,
+    files_job: Option<Request<Vec<OpenedFile>>>,
+    export: Export,
+    preferences: Preferences,
+    preferences_path: PathBuf,
+    /// Width of the buttons next to the search in the last frame.
+    toolbar_width: f32,
 
     scope: Scope,
     inputs: FilterInputs,
@@ -108,6 +121,10 @@ pub(super) struct WinTrace {
     /// Event to select and show once its page is ready.
     pending_selection: Option<EventSummary>,
     selected: Option<EventSummary>,
+    /// Rows chosen for an export, by source and record.
+    marked: HashSet<(Arc<str>, u64)>,
+    /// Row where a range of marks starts.
+    anchor: Option<EventSummary>,
     detail_job: Option<Request<EventDetail>>,
     detail: Option<Result<EventDetail, TraceError>>,
     tab: DetailTab,
@@ -117,18 +134,32 @@ impl WinTrace {
     pub(super) fn new(
         cc: &eframe::CreationContext<'_>,
         started: Instant,
+        config: IndexConfig,
+        preferences: Preferences,
     ) -> Result<Self, TraceError> {
         let ctx = cc.egui_ctx.clone();
         theme::apply(&ctx);
-        let service = EventService::new(IndexConfig::from_env(), move || ctx.request_repaint())?;
-        let scope = Scope::Channels(vec![PRIMARY_CHANNELS[0].into()]);
+        ctx.set_zoom_factor(preferences.zoom);
+        preferences.apply_language();
+        let preferences_path = Preferences::path(&config);
+        let service = EventService::new(config, move || ctx.request_repaint())?;
+        let scope = preferences
+            .scope
+            .clone()
+            .unwrap_or_else(|| Scope::Channels(vec![PRIMARY_CHANNELS[0].into()]));
         let mut app = Self {
             started: Some(started),
             catalog_job: None,
             catalog: Catalog::default(),
             catalog_error: None,
-            sidebar: Sidebar::default(),
+            sidebar: Sidebar::new(preferences.include_empty),
             indexes: IndexPanel::default(),
+            files: Vec::new(),
+            files_job: None,
+            export: Export::default(),
+            preferences,
+            preferences_path,
+            toolbar_width: 460.0,
             scope,
             inputs: FilterInputs::default(),
             filters_open: false,
@@ -155,6 +186,8 @@ impl WinTrace {
             viewport_height: 0.0,
             pending_selection: None,
             selected: None,
+            marked: HashSet::new(),
+            anchor: None,
             detail_job: None,
             detail: None,
             tab: DetailTab::Message,
@@ -183,8 +216,17 @@ impl WinTrace {
     fn scope_title(&self) -> Cow<'static, str> {
         match &self.scope {
             Scope::All => text::all_channels(self.request.channels().count()).into(),
-            Scope::Channels(channels) if channels.len() == 1 => channels[0].to_string().into(),
-            Scope::Channels(channels) => text::channel_count(channels.len()).into(),
+            Scope::Channels(channels) if channels.len() == 1 => {
+                let name = &channels[0];
+                if is_channel(name) {
+                    name.to_string().into()
+                } else {
+                    text::short_name(name).to_owned().into()
+                }
+            }
+            Scope::Channels(channels) => {
+                text::source_count(channels.len(), !channels.iter().all(is_channel)).into()
+            }
         }
     }
 
@@ -225,6 +267,11 @@ impl WinTrace {
                 self.analysis_job = None;
                 self.analysis = None;
                 self.update_summary();
+                if self.scope == Scope::All && !self.catalog.complete {
+                    // The channels are not known yet. The query starts when they are.
+                    self.reset_page();
+                    return;
+                }
                 if self.live.is_some() {
                     self.start_live();
                 } else {
@@ -249,6 +296,8 @@ impl WinTrace {
         self.detail_job = None;
         self.detail = None;
         self.selected = None;
+        self.marked.clear();
+        self.anchor = None;
         self.rows.clear();
         self.start = None;
         self.older = None;
@@ -266,7 +315,14 @@ impl WinTrace {
 
     fn coverage(&self) -> wintrace::indexer::IndexCoverage {
         self.service
-            .index_coverage(self.request.channels().map(|channel| &**channel))
+            .index_coverage(self.searched_channels().map(|channel| &**channel))
+    }
+
+    /// Channels of the query, without the files, whose search needs no index.
+    fn searched_channels(&self) -> impl Iterator<Item = &Arc<str>> {
+        self.request
+            .channels()
+            .filter(|channel| is_channel(channel))
     }
 
     fn go_older(&mut self, position: &PagePosition) {
@@ -322,7 +378,12 @@ impl WinTrace {
         let edge =
             |ticks| EventTime::from_filetime(ticks).map_or(String::new(), |time| time.to_string());
         self.push_view();
-        self.scope = Scope::All;
+        // The events of a file can come from another computer.
+        self.scope = if is_channel(&event.channel) {
+            Scope::All
+        } else {
+            Scope::Channels(self.files.iter().map(|file| file.path.clone()).collect())
+        };
         self.grouped = false;
         self.inputs = FilterInputs {
             from: edge(ticks.saturating_sub(margin)),
@@ -345,8 +406,69 @@ impl WinTrace {
         self.selected = Some(event);
     }
 
+    fn is_marked(&self, event: &EventSummary) -> bool {
+        // Most frames have no marks, and a key needs a reference to the channel.
+        !self.marked.is_empty()
+            && self
+                .marked
+                .contains(&(event.channel.clone(), event.record_id))
+    }
+
+    /// Selects a row, adds it to the marked ones, or marks all from the last one selected.
+    fn choose(&mut self, index: usize, modifiers: Modifiers) {
+        let key = |event: &EventSummary| (event.channel.clone(), event.record_id);
+        let event = self.rows[index].clone();
+        let anchor = self
+            .anchor
+            .as_ref()
+            .and_then(|anchor| self.rows.iter().position(|row| row == anchor));
+        if let Some(anchor) = anchor.filter(|_| modifiers.shift) {
+            let range = anchor.min(index)..=anchor.max(index);
+            self.marked = self.rows.range(range).map(key).collect();
+        } else {
+            if modifiers.command {
+                if self.marked.is_empty() {
+                    self.marked.extend(self.selected.as_ref().map(key));
+                }
+                if !self.marked.remove(&key(&event)) {
+                    self.marked.insert(key(&event));
+                }
+            } else {
+                self.marked.clear();
+            }
+            self.anchor = Some(event.clone());
+        }
+        self.select(event);
+    }
+
+    /// Shows the files that the user has opened.
+    fn poll_files(&mut self) {
+        let Some(result) = poll_once(self.files_job.as_ref()) else {
+            return;
+        };
+        self.files_job = None;
+        let Ok(opened) = result else {
+            return;
+        };
+        let mut scope = Vec::new();
+        for file in opened {
+            if file.records.is_ok() {
+                scope.push(file.path.clone());
+            }
+            // Opening a file again updates its number of events.
+            self.files.retain(|known| known.path != file.path);
+            self.files.push(file);
+        }
+        if !scope.is_empty() {
+            self.push_view();
+            self.set_scope(Scope::Channels(scope));
+        }
+    }
+
     fn poll(&mut self, ctx: &egui::Context) {
         self.poll_catalog();
+        self.poll_files();
+        self.poll_export();
         if let Some(result) = poll_once(self.detail_job.as_ref()) {
             self.detail = Some(result);
             self.detail_job = None;
@@ -367,6 +489,8 @@ impl WinTrace {
             || self.analysis_job.is_some()
             || self.detail_job.is_some()
             || self.catalog_job.is_some()
+            || self.export.is_running()
+            || self.files_job.is_some()
         {
             // Also detects an unexpectedly disconnected worker with no output to wake the UI.
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -385,12 +509,19 @@ impl WinTrace {
                 }
                 // While refreshing, the previous counts stay until the new ones arrive.
                 if catalog.complete || !self.catalog.complete {
+                    let first = catalog.complete && !self.catalog.complete;
                     self.catalog = catalog;
                     self.filter_catalog();
+                    if first && self.scope == Scope::All {
+                        self.run();
+                    }
                 }
             }
             Err(error) => {
                 self.catalog_error = Some(error);
+                if self.scope == Scope::All && !self.catalog.complete {
+                    self.page_state = PageState::Failed(error);
+                }
                 self.catalog_job = None;
             }
         }
@@ -423,8 +554,7 @@ impl WinTrace {
                     self.older = edges.older;
                     if self.previous.is_empty() {
                         self.failures = edges.failures;
-                        // The first page does not compete with the count.
-                        self.analyse();
+                        self.summarize();
                     } else {
                         self.failures.extend(edges.failures);
                     }
@@ -460,6 +590,7 @@ impl eframe::App for WinTrace {
             tracing::debug!(milliseconds = seconds * 1000.0, "slow frame");
         }
         self.poll(ctx);
+        self.track_window(ctx);
         if !self.rows.is_empty()
             && let Some(started) = self.started.take()
         {
@@ -481,10 +612,10 @@ impl eframe::App for WinTrace {
                     .inner_margin(egui::Margin::same(10)),
             )
             .show(ctx, |ui| {
-                egui::TopBottomPanel::bottom("details")
+                let details = egui::TopBottomPanel::bottom("details")
                     .min_height(40.0)
                     .max_height((ui.available_height() * 0.6).max(40.0))
-                    .default_height(150.0)
+                    .default_height(self.preferences.details)
                     .resizable(true)
                     .frame(
                         Frame::new()
@@ -492,6 +623,7 @@ impl eframe::App for WinTrace {
                             .inner_margin(egui::Margin::same(8)),
                     )
                     .show_inside(ui, |ui| self.details(ui));
+                self.preferences.details = details.response.rect.height();
                 self.header(ui);
                 self.summary_strip(ui);
                 if self.grouped {
@@ -501,6 +633,15 @@ impl eframe::App for WinTrace {
                 }
             });
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_preferences();
+    }
+}
+
+/// Reports whether a source is a channel of this computer and not a file.
+fn is_channel(source: &Arc<str>) -> bool {
+    !eventlog::is_file(source)
 }
 
 fn poll_once<T>(request: Option<&Request<T>>) -> Option<Result<T, TraceError>> {

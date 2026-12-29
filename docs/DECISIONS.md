@@ -6,7 +6,7 @@
 
 ## 002 · egui/eframe con Glow
 
-**Aceptada.** El modo inmediato permite construir la tabla virtualizada y la ventana de diagnóstico con Rust y un único bucle de escritorio. Las características activadas son Glow y fuentes integradas. El uso de WGL/EGL depende del controlador disponible. La versión conservadora de eframe conserva el contrato de `App::update` y reduce el alcance de cambios durante la primera fase. [eframe 0.33.3](https://docs.rs/crate/eframe/0.33.3) · [ScrollArea](https://docs.rs/egui/0.33.3/egui/containers/scroll_area/struct.ScrollArea.html)
+**Aceptada.** El modo inmediato permite construir la tabla virtualizada y la ventana de diagnóstico con Rust y un único bucle de escritorio. Las características activadas son Glow, fuentes integradas y AccessKit. El uso de WGL/EGL depende del controlador disponible. La versión conservadora de eframe conserva el contrato de `App::update` y reduce el alcance de cambios durante la primera fase. [eframe 0.33.3](https://docs.rs/crate/eframe/0.33.3) · [ScrollArea](https://docs.rs/egui/0.33.3/egui/containers/scroll_area/struct.ScrollArea.html)
 
 ## 003 · Lectura progresiva con memoria acotada
 
@@ -56,11 +56,35 @@ Un proceso con la misma cuenta puede leer y modificar los índices. Es la misma 
 
 **Aceptada.** El total, los niveles, los grupos y la línea temporal salen de un único recorrido posterior a la primera página. Windows no ofrece agregados y calcularlos por separado repetiría la lectura. La altura de las barras sigue la raíz cuadrada del recuento para que un pico no oculte el resto, y el valor exacto aparece al señalarlas.
 
+La [decisión 013](#013--recuentos-bajo-demanda) limita cuándo se ejecuta este recorrido.
+
+## 013 · Recuentos bajo demanda
+
+**Aceptada.** El recorrido automático de System consumía más de un segundo de CPU en cada consulta. Ahora solo empieza si el usuario lo pide, agrupa o activa el resumen automático. El total de un canal sin filtros ya lo ofrece Windows sin leer los eventos.
+
+## 014 · Procesos elevados
+
+**Aceptada.** Los índices y las preferencias están en el perfil del usuario, donde sus programas sin elevar pueden escribir. Un proceso elevado que cambiase permisos, abriese bases de datos o borrase archivos allí podría actuar sobre otro lugar mediante un enlace preparado por uno de ellos. Con un token elevado por UAC, `TokenElevationTypeFull`, WinTrace no accede a esos archivos. Si no puede determinar el tipo de token, aplica la misma regla. Una cuenta sin UAC tiene un único nivel y conserva los índices.
+
+La decisión sobre qué canales se indexan depende de su descriptor y no del token, así que un canal que solo leen los administradores nunca se indexa. Una prueba comprueba en todos los canales del equipo que los admitidos se pueden leer sin elevación. [Tipos de elevación](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ne-winnt-token_elevation_type)
+
+## 015 · Diálogos, exportación y preferencias sin dependencias nuevas
+
+**Aceptada.** `GetOpenFileNameW` y `GetSaveFileNameW` ofrecen el diálogo de Windows con una sola llamada y sin COM. Se ejecutan en un hilo propio con la ventana como propietaria. CSV, JSON y las preferencias son formatos pequeños que se escriben con la biblioteca estándar. [GetOpenFileNameW](https://learn.microsoft.com/en-us/windows/win32/api/commdlg/nf-commdlg-getopenfilenamew)
+
+## 016 · Accesibilidad con AccessKit
+
+**Aceptada.** egui dibuja sus controles, así que Windows no puede describirlos a un lector de pantalla. La característica `accesskit` de eframe los publica mediante UI Automation. El ejecutable crece 0,44 MB y el árbol solo se genera si un programa lo solicita. En Windows se compilan `accesskit`, `accesskit_consumer`, `accesskit_windows` y `accesskit_winit`, con licencia MIT o Apache-2.0. El resto de paquetes que añade a `Cargo.lock` corresponde a otros sistemas. [AccessKit](https://github.com/AccessKit/accesskit)
+
+## 017 · Runtime de C estático
+
+**Aceptada.** El ejecutable dependía de `vcruntime140.dll`, que un Windows recién instalado no incluye. `.cargo/config.toml` activa `crt-static` para que se distribuya un único archivo. Las correcciones de ese runtime llegan con cada compilación y no con Windows Update. [Linkage](https://doc.rust-lang.org/reference/linkage.html#static-and-dynamic-c-runtimes)
+
 ## Dependencias directas
 
 | Dependencia resuelta | Licencia declarada | Uso |
 |---|---|---|
-| `windows 0.62.2` | MIT OR Apache-2.0 | API de eventos y permisos del directorio de índices. [Paquete](https://docs.rs/crate/windows/0.62.2) |
+| `windows 0.62.2` | MIT OR Apache-2.0 | API de eventos, permisos, diálogos de archivo e idioma. [Paquete](https://docs.rs/crate/windows/0.62.2) |
 | `eframe 0.33.3` | MIT OR Apache-2.0 | Ventana, widgets y virtualización egui. [Paquete](https://docs.rs/crate/eframe/0.33.3) |
 | `tracing 0.1.45` | MIT | Emisión de diagnósticos estructurados. [Paquete](https://docs.rs/crate/tracing/0.1.45) |
 | `tracing-subscriber 0.3.24` | MIT | Formato de diagnósticos en stderr. [Paquete](https://docs.rs/crate/tracing-subscriber/0.3.24) |

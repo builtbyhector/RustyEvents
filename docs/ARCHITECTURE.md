@@ -5,7 +5,8 @@ ui ──→ service ──→ eventlog ──→ eventlog/native ──→ Wevt
           │  │         ↑  ↑
           │  └→ indexer┘  │
           │        ↓      │
-          └────→ storage ─┘ ──→ SQLite FTS5
+          ├────→ storage ─┘ ──→ SQLite FTS5
+          └────→ export, platform
 
 domain: tipos compartidos por todos los módulos
 ```
@@ -19,10 +20,12 @@ domain: tipos compartidos por todos los módulos
 | `eventlog/native` | Propiedad de handles mediante RAII, tamaños y unidades de búfer, tipos `EVT_VARIANT`, posicionamiento con `EvtSeek` y acceso a los recursos de mensajes con una caché acotada de proveedores. |
 | `paging` | Páginas sobre uno o varios canales, mezcla cronológica y lectura en paralelo. No conoce el origen de los eventos. |
 | `analysis` | Total, niveles, grupos y línea temporal de todas las coincidencias, con límites propios. |
-| `service` | Trabajadores dedicados a catálogo, página, análisis, eventos en directo y detalle. Elige el índice o la consulta nativa, publicación de lotes, cancelación por solicitud y diagnósticos de operación. |
-| `ui` | Estado visual y controles egui, con un módulo por zona de la ventana. Mantiene una página y un detalle, virtualiza filas y concentra las cadenas visibles en `ui/text.rs`. |
+| `export` | Escritura de CSV y JSON con el mensaje de cada evento, en un archivo provisional que sustituye al definitivo al terminar. |
+| `platform` | Diálogos de archivo de Windows e idioma del usuario. |
+| `service` | Trabajadores dedicados a catálogo, página, análisis, eventos en directo, detalle, apertura de archivos y exportación. Elige el índice o la consulta nativa, publicación de lotes, cancelación por solicitud y diagnósticos de operación. |
+| `ui` | Estado visual y controles egui, con un módulo por zona de la ventana. Mantiene una página y un detalle, virtualiza filas y concentra las cadenas visibles en `ui/text.rs`, con ambos idiomas en cada entrada. `ui/options.rs` guarda las preferencias. |
 | `indexer` | Hilo que crea, actualiza y elimina los índices activados, con progreso y cancelación por canal. |
-| `access` | Permisos Win32 del directorio de índices. |
+| `access` | Permisos Win32 del directorio de índices y detección de un proceso elevado. |
 | `storage` | Índice FTS5 persistente de un canal, con escrituras transaccionales, límites y lecturas con el mismo orden que la consulta nativa. También aplica una búsqueda de texto a eventos que no están indexados. |
 
 Las funciones públicas tienen contratos en Rustdoc. `enumerate_channels` incluye canales declarados por Windows cuyo contenido puede estar restringido. `read_page` entrega lotes en orden de consulta y devuelve las posiciones de navegación al completar la operación. `with_event` verifica los metadatos de selección y presta un `EventView` dentro de un callback síncrono. El XML preserva las propiedades completas del evento y se puede consultar si falta el mensaje.
@@ -43,7 +46,17 @@ Los handles de consulta, evento, catálogo, contexto y proveedor se cierran con 
 
 ## Resumen y agrupación
 
-Al completar la primera página, otro trabajador recorre todas las coincidencias y publica cifras parciales cada 250 ms. Se detiene en un millón de eventos y conserva hasta 20 000 grupos y 2048 intervalos de tiempo. Al superar un límite la interfaz indica que las cifras son parciales. Un grupo reúne los eventos con el mismo canal, proveedor, ID y nivel. Solo guarda el recuento y las fechas, y al abrirlo se ejecuta la consulta equivalente, así que la agrupación no oculta eventos de forma permanente.
+Si la primera página contiene todas las coincidencias, las cifras se obtienen de ella. En otro caso esperan a que el usuario las pida, agrupe o active el resumen automático. Sin filtros, el total procede del número de registros que declara Windows. Entonces otro trabajador recorre todas las coincidencias y publica cifras parciales cada 250 ms. Se detiene en un millón de eventos y conserva hasta 20 000 grupos y 2048 intervalos de tiempo. Al superar un límite la interfaz indica que las cifras son parciales. Un grupo reúne los eventos con el mismo canal, proveedor, ID y nivel. Solo guarda el recuento y las fechas, y al abrirlo se ejecuta la consulta equivalente, así que la agrupación no oculta eventos de forma permanente.
+
+## Archivos EVTX
+
+Un origen cuyo nombre contiene `\` es un archivo. Los nombres de canal no admiten ese carácter. La consulta usa `EvtQueryFilePath` y comparte con los canales la paginación, la mezcla, el análisis y la exportación.
+
+Un archivo no permite situarse por registro. Sus marcadores usan la posición física y no el ID, y un archivo que reúne varios canales puede repetir los ID. La posición de una página cuenta los eventos ya leídos y `EvtSeek` los salta. La búsqueda de texto comprueba los mensajes en memoria con el mismo analizador que el índice. Los archivos no se indexan ni participan en el modo en directo.
+
+## Exportación
+
+Una exportación recorre la consulta en bloques de 4096 eventos con la misma mezcla que las páginas y después obtiene los mensajes de cada bloque por origen. La memoria no depende del total. Un evento que desaparece entre ambas lecturas se conserva sin mensaje. Un canal que no se puede leer se cuenta en el aviso final. La cancelación o un error eliminan el archivo provisional y dejan intacto el anterior.
 
 ## Eventos en directo
 
@@ -70,4 +83,4 @@ Un filtro con texto se resuelve en el índice del canal. Los demás filtros usan
 - Añade predicados en `EventFilter`, tradúcelos a condiciones nativas y comprueba su semántica con registros existentes. Mantén la consulta independiente del estado de la interfaz.
 - Para mostrar otra propiedad, obtén su tipo desde el esquema de Windows y decide si hace falta en la lista o solo en el detalle. Valida etiquetas de variantes, nulos y límites antes de leer un miembro de unión.
 - Un cambio en las tablas o en los tokens del índice exige incrementar `SCHEMA_VERSION`, que reconstruye los índices existentes.
-- Los mensajes de los proveedores se resuelven con la configuración de idioma de Windows. La futura traducción de la interfaz empleará un catálogo independiente.
+- Los mensajes de los proveedores se resuelven con la configuración de idioma de Windows. Un texto nuevo de la interfaz se añade a `ui/text.rs` en ambos idiomas, y el compilador rechaza una entrada incompleta.

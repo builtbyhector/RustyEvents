@@ -7,14 +7,25 @@
 - Paginación en ambas direcciones, virtualización de listas y filtros por ID, nivel, proveedor, equipo y fechas.
 - Detalle diferido con mensaje localizado por Windows y XML original.
 - Búsqueda en mensajes con índice local por canal, actualización incremental y límites configurables.
+- Archivos EVTX, exportación a CSV y JSON, interfaz en español e inglés y preferencias.
 - Diagnóstico local y pruebas nativas.
 
-## Siguiente fase
+## Lanzamiento de v0.1.0 Public Beta
+
+Las funciones de esta versión están cerradas. Falta validar y preparar la publicación.
+
+- Comparar el rendimiento con el Visor de eventos de Windows y FullEventLogView.
+- Ejecutar la prueba elevada y usar la aplicación como administrador.
+- Reunir los avisos de licencia de las dependencias que se distribuyen en el ejecutable.
+- Añadir icono e información de versión al ejecutable, y decidir si se firma.
+- Preparar un README en inglés.
+
+## Después de la beta
 
 - Validar versiones de Windows 10 y 11, equipos con controladores gráficos distintos y cuentas con acceso restringido.
 - Reducir el coste de los filtros nativos de baja selectividad, que recorren el canal completo.
 - Extender el soporte de canales Analytic y Debug y definir los estados visibles para canales deshabilitados.
-- Incorporar catálogo inglés, navegación de teclado y pruebas con tecnologías de asistencia.
+- Probar la interfaz con un lector de pantalla y completar el uso con teclado, por ejemplo el menú contextual.
 
 ## Búsqueda indexada
 

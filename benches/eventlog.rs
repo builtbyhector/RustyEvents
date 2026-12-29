@@ -69,6 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let config = IndexConfig {
                 directory: std::env::temp_dir().join("wintrace-bench-unused"),
                 limits: IndexLimits::default(),
+                enabled: true,
             };
             let service = EventService::new(config, move || {
                 let _ = wake.send(());
