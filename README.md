@@ -22,7 +22,7 @@ Filtra por ID de evento, nivel, proveedor, equipo o fechas y pulsa **Aplicar**. 
 
 La búsqueda en mensajes necesita un índice por canal. Pulsa **Indexar este canal** para crearlo. WinTrace lo prepara en segundo plano y añade los eventos nuevos cada minuto mientras está abierto. Escribe varias palabras para exigir todas, `"una frase"` para exigirla en ese orden o `prefijo*` para buscar por el comienzo de una palabra. Las búsquedas ignoran mayúsculas y tildes, admiten los demás filtros y muestran primero los eventos más recientes.
 
-El índice se guarda en `%LOCALAPPDATA%\WinTrace\index`, con un archivo por canal. Contiene las palabras de los mensajes con su posición y el ID, nivel, fecha, proveedor y equipo de cada evento. El texto original no se guarda como tal, aunque buena parte puede reconstruirse a partir de las palabras. Los programas que se ejecutan con tu cuenta pueden leer estos archivos. Tenlo en cuenta si abres WinTrace como administrador e indexas Security. **Eliminar índice** borra los archivos del canal.
+El índice se guarda en `%LOCALAPPDATA%\WinTrace\index`, con un archivo por canal. Contiene las palabras de los mensajes con su posición y el ID, nivel, fecha, proveedor y equipo de cada evento. El texto original no se guarda como tal, aunque buena parte puede reconstruirse a partir de las palabras. Solo tu cuenta, los administradores y el sistema pueden abrir estos archivos. WinTrace no indexa Security ni otros canales con acceso restringido, porque el índice quedaría menos protegido que el registro. **Eliminar índice** borra los archivos del canal.
 
 | Variable de entorno | Límite por canal | Valor inicial |
 |---|---|---:|

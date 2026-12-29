@@ -6,6 +6,9 @@
 pub mod domain;
 
 #[cfg(windows)]
+mod access;
+
+#[cfg(windows)]
 pub mod eventlog;
 
 #[cfg(windows)]

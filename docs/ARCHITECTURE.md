@@ -20,6 +20,7 @@ domain: tipos compartidos por todos los módulos
 | `service` | Trabajadores dedicados a catálogo, página y detalle, publicación de lotes, cancelación por solicitud y diagnósticos de operación. |
 | `ui` | Estado visual y controles egui. Mantiene una página y un detalle, virtualiza filas y concentra las cadenas visibles en `ui/text.rs`. |
 | `indexer` | Hilo que crea, actualiza y elimina los índices activados, con progreso y cancelación por canal. |
+| `access` | Permisos Win32 del directorio de índices. |
 | `storage` | Índice FTS5 persistente de un canal, con escrituras transaccionales, límites y páginas con los mismos cursores que la consulta nativa. |
 
 Las funciones públicas tienen contratos en Rustdoc. `enumerate_channels` incluye canales declarados por Windows cuyo contenido puede estar restringido. `read_page` entrega lotes en orden de consulta y devuelve los cursores de navegación al completar la operación. `with_event` verifica los metadatos de selección y presta un `EventView` dentro de un callback síncrono. El XML preserva las propiedades completas del evento y se puede consultar si falta el mensaje.
@@ -36,10 +37,12 @@ Los handles de consulta, evento, catálogo, contexto y proveedor se cierran con 
 
 ## Búsqueda indexada
 
-Un filtro con texto se resuelve en el índice del canal. Los demás filtros usan siempre la consulta nativa. La existencia del archivo del canal en el directorio de índices equivale a su activación por el usuario.
+Un filtro con texto se resuelve en el índice del canal. Los demás filtros usan siempre la consulta nativa. La existencia del archivo del canal en el directorio de índices equivale a su activación por el usuario. Un archivo vacío con extensión `.off` lo mantiene en pausa, sin actualizarlo ni consultarlo.
+
+- **Admisión.** `allows_index` comprueba el descriptor del canal en cada actualización. La [decisión 009](DECISIONS.md) explica la regla.
 
 - **Identidad.** El `rowid` es el ID de registro. Cada actualización busca en el canal el último evento indexado y compara todas sus propiedades. Si falta o difiere, el registro se vació o se sobrescribió y el índice se reconstruye en una transacción.
-- **Actualización.** Se ejecuta al abrir la aplicación, al activar un canal, al pulsar **Actualizar** y cada 60 s. Confirma 512 eventos por transacción, por lo que una interrupción conserva lo anterior. Antes elimina los eventos que Windows ya no guarda. Dos visores abiertos no duplican eventos, porque cada transacción obtiene primero el bloqueo de escritura y omite los registros conocidos.
+- **Actualización.** Se ejecuta al abrir la aplicación, al activar un canal, al pulsar **Actualizar** y cada 60 s. Omite los canales cuyo número de registros y registro más antiguo no han cambiado. Confirma 512 eventos por transacción, por lo que una interrupción conserva lo anterior. Antes elimina los eventos que Windows ya no guarda. Dos visores abiertos no duplican eventos, porque cada transacción obtiene primero el bloqueo de escritura y omite los registros conocidos.
 - **Consulta.** Cada palabra del usuario se entrecomilla, así que ningún operador de FTS5 llega desde la interfaz. El ID, el nivel, el proveedor y el equipo se indexan como tokens en una columna propia y se intersecan con el texto. Las fechas acotan el recorrido y se comprueban en cada fila.
 - **Contenido.** La tabla FTS5 no almacena el texto. El detalle se lee del canal y pasa la verificación de identidad habitual. Si un evento no tiene mensaje se indexan los valores de sus datos.
 - **Cancelación.** SQLite consulta la señal cada 1000 instrucciones. Una operación interna de FTS5, como preparar un prefijo muy común, termina antes de atenderla.

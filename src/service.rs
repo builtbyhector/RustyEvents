@@ -12,7 +12,7 @@ use std::{
 use crate::{
     domain::{Cancellation, ErrorKind, EventDetail, EventSummary, TraceError},
     eventlog::{self, PageEdges, PageRequest},
-    indexer::{IndexConfig, IndexState, Indexer},
+    indexer::{IndexConfig, IndexState, IndexStatus, Indexer},
     storage::SearchIndex,
 };
 
@@ -83,6 +83,16 @@ impl EventService {
     /// Creates the channel's index in the background and keeps it updated.
     pub fn enable_index(&self, channel: impl Into<String>) {
         self.indexer.enable(channel.into());
+    }
+
+    /// Lists every channel with an index, largest first.
+    pub fn index_statuses(&self) -> Vec<IndexStatus> {
+        self.indexer.statuses()
+    }
+
+    /// Stops updating and searching the channel's index, and keeps its data.
+    pub fn disable_index(&self, channel: &str) {
+        self.indexer.disable(channel);
     }
 
     /// Stops updating the channel's index and deletes its files.

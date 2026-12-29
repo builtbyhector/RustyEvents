@@ -99,6 +99,9 @@ pub(super) fn error(error: TraceError) -> String {
         ErrorKind::MessageUnavailable => "No se encontraron los recursos del mensaje.",
         ErrorKind::Native => "La API de eventos de Windows devolvió un error.",
         ErrorKind::InvalidSearch => "Escribe al menos una letra o un número para buscar.",
+        ErrorKind::IndexForbidden => {
+            "Este canal tiene acceso restringido y su índice quedaría menos protegido que el registro."
+        }
         ErrorKind::Storage => "No se pudo usar el índice local. Elimínalo y vuelve a crearlo.",
         ErrorKind::StorageFull => "El índice alcanzó su límite de tamaño o el disco está lleno.",
         ErrorKind::Worker => "El proceso de lectura en segundo plano se interrumpió.",

@@ -5,7 +5,9 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, params};
+use rusqlite::{
+    Connection, ErrorCode, OpenFlags, OptionalExtension, Row, config::DbConfig, params,
+};
 
 use crate::{
     domain::{
@@ -87,10 +89,18 @@ impl SearchIndex {
     fn connect(path: &Path, limits: IndexLimits, extra: OpenFlags) -> Result<Self, TraceError> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX | extra;
         let connection = Connection::open_with_flags(path, flags).map_err(storage)?;
+        // The file is data. Its schema must not run functions or bypass the FTS5 tables.
+        for (option, value) in [
+            (DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true),
+            (DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false),
+        ] {
+            connection.set_db_config(option, value).map_err(storage)?;
+        }
         connection
             .execute_batch(&format!(
                 "PRAGMA page_size = {PAGE_BYTES}; PRAGMA cache_size = -{};
-                 PRAGMA max_page_count = {}; PRAGMA temp_store = MEMORY;",
+                 PRAGMA max_page_count = {}; PRAGMA temp_store = MEMORY;
+                 PRAGMA secure_delete = ON;",
                 limits.cache_bytes / 1024,
                 (limits.max_bytes / PAGE_BYTES).clamp(1, u64::from(u32::MAX - 1)),
             ))

@@ -34,11 +34,21 @@ Los resultados se ordenan por registro descendente, como la lista. Ese orden coi
 
 **Aceptada.** `EventTime` convierte FILETIME y fechas del calendario sin llamar a Win32. El índice y los filtros de fecha necesitan ambas direcciones, y la capa nativa pierde un bloque `unsafe`.
 
+## 009 · Protección de los índices
+
+**Aceptada.** Un índice no debe tener más lectores que el canal del que procede. WinTrace solo indexa un canal si su descriptor de acceso concede lectura a los usuarios interactivos, autenticados o a todos, sin denegaciones ni entradas que no sepa interpretar. En ese caso, cualquier proceso del usuario ya puede leer los mismos eventos en Windows. La regla no depende de que WinTrace se ejecute como administrador ni de grupos que el usuario pueda abandonar.
+
+Security queda excluido por nombre, aunque una directiva haya ampliado su descriptor. Habilitarlo exige un almacenamiento con permisos equivalentes a los del registro, por ejemplo cifrado con una clave accesible solo desde un proceso elevado. Si existe un índice de un canal que no cumple la regla, la siguiente actualización lo elimina.
+
+El directorio de índices usa una lista de acceso propia y sin herencia: el usuario, los administradores y el sistema. SQLite crea la base, el registro `-wal` y la memoria compartida `-shm` dentro de ese directorio, así que heredan los mismos permisos. Los datos temporales de las consultas se mantienen en memoria. Cada conexión activa el modo defensivo, desconfía del esquema del archivo y sobrescribe con ceros las filas borradas. FTS5 no puede hacerlo con las palabras de un evento caducado, que permanecen en el archivo hasta que se fusionan sus segmentos. Eliminar el índice borra los archivos completos, sin sobrescribir el disco.
+
+Un proceso con la misma cuenta puede leer y modificar los índices. Es la misma frontera que Windows aplica al resto del perfil. [Descriptores de canal](https://learn.microsoft.com/en-us/windows/win32/wes/eventmanifestschema-channeltype-complextype) · [Opciones de conexión de SQLite](https://www.sqlite.org/c3ref/c_dbconfig_defensive.html)
+
 ## Dependencias directas
 
 | Dependencia resuelta | Licencia declarada | Uso |
 |---|---|---|
-| `windows 0.62.2` | MIT OR Apache-2.0 | API de eventos. [Paquete](https://docs.rs/crate/windows/0.62.2) |
+| `windows 0.62.2` | MIT OR Apache-2.0 | API de eventos y permisos del directorio de índices. [Paquete](https://docs.rs/crate/windows/0.62.2) |
 | `eframe 0.33.3` | MIT OR Apache-2.0 | Ventana, widgets y virtualización egui. [Paquete](https://docs.rs/crate/eframe/0.33.3) |
 | `tracing 0.1.45` | MIT | Emisión de diagnósticos estructurados. [Paquete](https://docs.rs/crate/tracing/0.1.45) |
 | `tracing-subscriber 0.3.24` | MIT | Formato de diagnósticos en stderr. [Paquete](https://docs.rs/crate/tracing-subscriber/0.3.24) |

@@ -150,6 +150,88 @@ pub(super) fn channels(cancel: &Cancellation) -> Result<Vec<String>, TraceError>
     }
 }
 
+/// Returns the number of records in a channel and its oldest record number.
+pub(super) fn extent(channel: &str) -> Result<(u64, u64), TraceError> {
+    let operation = "EvtGetLogInfo";
+    let name = input_wide(channel, "EvtOpenLog")?;
+    // SAFETY: local session and NUL-terminated name.
+    let log = unsafe { EvtOpenLog(None, PCWSTR(name.as_ptr()), EvtOpenChannelPath.0) }
+        .map(Handle::new)
+        .map_err(|error| failure("EvtOpenLog", error))?;
+    let number = |property| {
+        let mut value = EVT_VARIANT::default();
+        let mut used = 0;
+        // SAFETY: the handle is live and the buffer is exactly one writable variant,
+        // which is all that a scalar property needs.
+        unsafe {
+            EvtGetLogInfo(
+                log.0,
+                property,
+                size_of::<EVT_VARIANT>() as u32,
+                Some(&mut value),
+                &mut used,
+            )
+        }
+        .map_err(|error| failure(operation, error))?;
+        match value.Type {
+            // An empty log has no oldest record.
+            kind if kind == EvtVarTypeNull.0 as u32 => Ok(0),
+            // SAFETY: the tag was checked, so UInt64Val is the initialized member.
+            kind if kind == EvtVarTypeUInt64.0 as u32 => Ok(unsafe { value.Anonymous.UInt64Val }),
+            _ => Err(invalid(operation, "unexpected log property type")),
+        }
+    };
+    Ok((
+        number(EvtLogNumberOfLogRecords)?,
+        number(EvtLogOldestRecordNumber)?,
+    ))
+}
+
+/// Returns the channel's access descriptor in SDDL form.
+pub(super) fn channel_access(channel: &str) -> Result<String, TraceError> {
+    let operation = "EvtGetChannelConfigProperty";
+    let name = input_wide(channel, "EvtOpenChannelConfig")?;
+    // SAFETY: local session, NUL-terminated name and reserved flags.
+    let config = unsafe { EvtOpenChannelConfig(None, PCWSTR(name.as_ptr()), 0) }
+        .map(Handle::new)
+        .map_err(|error| failure("EvtOpenChannelConfig", error))?;
+    // The call writes an aligned EVT_VARIANT followed by the string it points to.
+    let mut buffer = vec![0u64; 512];
+    let bytes = buffer.len() * size_of::<u64>();
+    let mut used = 0;
+    // SAFETY: the handle is live and the aligned allocation is writable for `bytes`.
+    unsafe {
+        EvtGetChannelConfigProperty(
+            config.0,
+            EvtChannelConfigAccess,
+            0,
+            bytes as u32,
+            Some(buffer.as_mut_ptr().cast()),
+            &mut used,
+        )
+    }
+    .map_err(|error| failure(operation, error))?;
+    // SAFETY: the successful call initialized one variant at the start of the allocation.
+    let value = unsafe { &*buffer.as_ptr().cast::<EVT_VARIANT>() };
+    if value.Type != EvtVarTypeString.0 as u32 {
+        return Err(invalid(operation, "unexpected channel property type"));
+    }
+    // SAFETY: the tag was checked, so StringVal is the initialized member.
+    let string = unsafe { value.Anonymous.StringVal };
+    let offset = (string.0 as usize)
+        .checked_sub(buffer.as_ptr() as usize)
+        .filter(|offset| *offset < bytes && offset % 2 == 0)
+        .ok_or_else(|| invalid(operation, "channel property outside the output buffer"))?;
+    // SAFETY: the checked offset lies in the allocation, which bounds the length.
+    let words = unsafe {
+        slice::from_raw_parts(
+            buffer.as_ptr().cast::<u8>().add(offset).cast::<u16>(),
+            (bytes - offset) / size_of::<u16>(),
+        )
+    };
+    output_wide(words, operation)
+}
+
 pub(super) struct Query(Handle);
 
 impl Query {

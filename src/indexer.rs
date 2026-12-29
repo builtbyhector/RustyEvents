@@ -5,12 +5,16 @@ use std::{
     ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::Duration,
 };
 
 use crate::{
+    access,
     domain::{Cancellation, ErrorKind, IndexDocument, TraceError},
     eventlog,
     storage::{IndexLimits, SearchIndex},
@@ -21,6 +25,8 @@ const SYNC_INTERVAL: Duration = Duration::from_secs(60);
 /// Events per transaction, which also sets the pace of progress notifications.
 const COMMIT_SIZE: usize = 512;
 const EXTENSION: &str = ".db";
+/// An empty file with this extension keeps an index without updating or searching it.
+const DISABLED: &str = ".off";
 
 /// Location and bounds of the local indexes.
 #[derive(Clone, Debug)]
@@ -59,6 +65,17 @@ impl IndexConfig {
 
     pub(crate) fn path(&self, channel: &str) -> PathBuf {
         self.directory.join(encode(channel) + EXTENSION)
+    }
+
+    fn marker(&self, channel: &str) -> PathBuf {
+        self.directory.join(encode(channel) + DISABLED)
+    }
+
+    /// Adds up the database and its auxiliary files.
+    fn bytes(&self, channel: &str) -> u64 {
+        files(&self.path(channel))
+            .filter_map(|path| Some(fs::metadata(path).ok()?.len()))
+            .sum()
     }
 
     /// Lists the channels that have a database, which is what enables them.
@@ -106,15 +123,46 @@ pub enum IndexState {
     Ready(u64),
     /// The last update failed. Events indexed earlier remain searchable.
     Failed(TraceError),
+    /// The user paused the index. Its data is kept, but not updated or searched.
+    Disabled,
+}
+
+impl IndexState {
+    /// Reports whether a search can read this index, even if it is incomplete.
+    pub fn searchable(self) -> bool {
+        !matches!(self, Self::Disabled | Self::Syncing(0))
+    }
+}
+
+/// One channel's index as shown to the user.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IndexStatus {
+    /// Channel name.
+    pub channel: String,
+    /// Progress of its updates.
+    pub state: IndexState,
+    /// Size of its files, including temporary ones, at the last check.
+    pub bytes: u64,
 }
 
 #[derive(Default)]
 struct Queue {
     channels: HashMap<String, IndexState>,
+    bytes: HashMap<String, u64>,
     removals: Vec<String>,
     running: Option<(String, Cancellation)>,
     requested: bool,
     closed: bool,
+}
+
+impl Queue {
+    fn stop(&self, channel: &str) {
+        if let Some((running, cancel)) = &self.running
+            && running == channel
+        {
+            cancel.cancel();
+        }
+    }
 }
 
 struct Shared {
@@ -122,6 +170,8 @@ struct Shared {
     queue: Mutex<Queue>,
     changed: Condvar,
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// The directory exists with its own permissions.
+    prepared: AtomicBool,
 }
 
 /// Owner of the indexing thread. Dropping it cancels the current update.
@@ -135,7 +185,14 @@ impl Indexer {
         let channels = config
             .channels()
             .into_iter()
-            .map(|channel| (channel, IndexState::Syncing(0)))
+            .map(|channel| {
+                let state = if config.marker(&channel).exists() {
+                    IndexState::Disabled
+                } else {
+                    IndexState::Syncing(0)
+                };
+                (channel, state)
+            })
             .collect();
         let shared = Arc::new(Shared {
             config,
@@ -146,6 +203,7 @@ impl Indexer {
             }),
             changed: Condvar::new(),
             wake,
+            prepared: AtomicBool::new(false),
         });
         let worker = shared.clone();
         thread::Builder::new()
@@ -168,12 +226,42 @@ impl Indexer {
         self.0.queue.lock().unwrap().channels.get(channel).copied()
     }
 
+    pub(crate) fn statuses(&self) -> Vec<IndexStatus> {
+        let queue = self.0.queue.lock().unwrap();
+        let mut statuses: Vec<_> = queue
+            .channels
+            .iter()
+            .map(|(channel, state)| IndexStatus {
+                channel: channel.clone(),
+                state: *state,
+                bytes: queue.bytes.get(channel).copied().unwrap_or_default(),
+            })
+            .collect();
+        drop(queue);
+        statuses.sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes).then(a.channel.cmp(&b.channel)));
+        statuses
+    }
+
+    /// Pauses an index and keeps its files.
+    pub(crate) fn disable(&self, channel: &str) {
+        let mut queue = self.0.queue.lock().unwrap();
+        if let Some(state) = queue.channels.get_mut(channel) {
+            *state = IndexState::Disabled;
+        }
+        queue.stop(channel);
+        queue.requested = true;
+        self.0.changed.notify_one();
+    }
+
     pub(crate) fn enable(&self, channel: String) {
         let mut queue = self.0.queue.lock().unwrap();
-        queue
+        let state = queue
             .channels
             .entry(channel)
             .or_insert(IndexState::Syncing(0));
+        if matches!(state, IndexState::Disabled | IndexState::Failed(_)) {
+            *state = IndexState::Syncing(0);
+        }
         queue.requested = true;
         self.0.changed.notify_one();
     }
@@ -194,11 +282,8 @@ impl Indexer {
         if queue.channels.remove(channel).is_some() {
             queue.removals.push(channel.to_owned());
         }
-        if let Some((running, cancel)) = &queue.running
-            && running == channel
-        {
-            cancel.cancel();
-        }
+        queue.bytes.remove(channel);
+        queue.stop(channel);
         queue.requested = true;
         self.0.changed.notify_one();
     }
@@ -218,6 +303,8 @@ impl Drop for Indexer {
 
 impl Shared {
     fn run(&self) {
+        // Record count and oldest record of each channel when its index was last complete.
+        let mut unchanged = HashMap::new();
         loop {
             let (removals, channels) = {
                 let (mut queue, _) = self
@@ -236,6 +323,7 @@ impl Shared {
                 )
             };
             for channel in removals {
+                unchanged.remove(&channel);
                 if let Err(error) = delete(&self.config.path(&channel)) {
                     tracing::warn!(code = error.raw_os_error(), "index deletion failed");
                     let error = TraceError {
@@ -255,20 +343,60 @@ impl Shared {
             }
             for channel in channels {
                 let cancel = Cancellation::default();
-                {
+                let bytes = self.config.bytes(&channel);
+                let state = {
                     let mut queue = self.queue.lock().unwrap();
                     if queue.closed {
                         return;
                     }
-                    if !queue.channels.contains_key(&channel) {
+                    let Some(state) = queue.channels.get(&channel).copied() else {
                         continue;
+                    };
+                    queue.bytes.insert(channel.clone(), bytes);
+                    if state != IndexState::Disabled {
+                        queue.running = Some((channel.clone(), cancel.clone()));
                     }
-                    queue.running = Some((channel.clone(), cancel.clone()));
+                    state
+                };
+                // The marker follows the state here, away from the lock and the UI thread.
+                let marker = self.config.marker(&channel);
+                if state == IndexState::Disabled {
+                    if bytes > 0
+                        && !marker.exists()
+                        && let Err(error) = fs::write(&marker, [])
+                    {
+                        tracing::warn!(code = error.raw_os_error(), "index marker failed");
+                    }
+                    continue;
+                }
+                let _ = fs::remove_file(marker);
+                let extent = eventlog::extent(&channel).ok();
+                if let IndexState::Ready(count) | IndexState::Syncing(count) = state
+                    && count > 0
+                    && extent.is_some()
+                    && unchanged.get(&channel) == extent.as_ref()
+                {
+                    self.queue.lock().unwrap().running = None;
+                    self.publish(&channel, IndexState::Ready(count));
+                    continue;
                 }
                 let result = self.update(&channel, &cancel);
-                self.queue.lock().unwrap().running = None;
+                let bytes = self.config.bytes(&channel);
+                {
+                    let mut queue = self.queue.lock().unwrap();
+                    queue.running = None;
+                    if queue.channels.contains_key(&channel) {
+                        queue.bytes.insert(channel.clone(), bytes);
+                    }
+                }
+                unchanged.remove(&channel);
                 match result {
-                    Ok(count) => self.publish(&channel, IndexState::Ready(count)),
+                    Ok(count) => {
+                        self.publish(&channel, IndexState::Ready(count));
+                        if let Some(extent) = extent {
+                            unchanged.insert(channel, extent);
+                        }
+                    }
                     Err(error) if error.kind == ErrorKind::Cancelled => {}
                     Err(error) => {
                         tracing::warn!(%error, "index update failed");
@@ -282,7 +410,7 @@ impl Shared {
     /// Changes the state of a channel that is still enabled, waking the UI if it differs.
     fn publish(&self, channel: &str, state: IndexState) {
         let changed = match self.queue.lock().unwrap().channels.get_mut(channel) {
-            Some(current) if *current != state => {
+            Some(current) if *current != state && *current != IndexState::Disabled => {
                 *current = state;
                 true
             }
@@ -293,17 +421,40 @@ impl Shared {
         }
     }
 
+    fn prepare_directory(&self) -> Result<(), TraceError> {
+        if self.prepared.load(Ordering::Relaxed) && self.config.directory.exists() {
+            return Ok(());
+        }
+        let failed = |operation, hresult| TraceError {
+            kind: ErrorKind::Storage,
+            operation,
+            hresult,
+            context: "unable to prepare the index directory",
+        };
+        fs::create_dir_all(&self.config.directory)
+            .map_err(|error| failed("create_dir_all", error.raw_os_error()))?;
+        // Restricting first means that no database exists with inherited permissions.
+        access::restrict_to_user(&self.config.directory)
+            .map_err(|error| failed("SetNamedSecurityInfoW", Some(error.code().0)))?;
+        self.prepared.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
     fn update(&self, channel: &str, cancel: &Cancellation) -> Result<u64, TraceError> {
         let limits = self.config.limits;
-        fs::create_dir_all(&self.config.directory).map_err(|error| {
-            tracing::warn!(code = error.raw_os_error(), "index directory unavailable");
-            TraceError {
-                kind: ErrorKind::Storage,
-                operation: "create_dir_all",
-                hresult: None,
-                context: "unable to create the index directory",
+        if !eventlog::allows_index(channel)? {
+            // Also covers an index made before this rule or before the channel was restricted.
+            if let Err(error) = delete(&self.config.path(channel)) {
+                tracing::warn!(code = error.raw_os_error(), "index deletion failed");
             }
-        })?;
+            return Err(TraceError {
+                kind: ErrorKind::IndexForbidden,
+                operation: "allows_index",
+                hresult: None,
+                context: "the channel is not readable by every interactive user",
+            });
+        }
+        self.prepare_directory()?;
         // Opening the channel first avoids creating an index the user cannot read.
         let oldest = eventlog::oldest_record(channel, cancel)?;
         let mut index = SearchIndex::create(&self.config.path(channel), limits)?;
@@ -344,11 +495,17 @@ impl Shared {
     }
 }
 
-fn delete(database: &Path) -> io::Result<()> {
-    // Deleting the database last keeps the channel listed until everything else is gone.
-    for suffix in ["-wal", "-shm", ""] {
+/// The database last, so that the channel stays listed until everything else is gone.
+fn files(database: &Path) -> impl Iterator<Item = PathBuf> + '_ {
+    ["-wal", "-shm", ""].into_iter().map(move |suffix| {
         let mut path = OsString::from(database);
         path.push(suffix);
+        path.into()
+    })
+}
+
+fn delete(database: &Path) -> io::Result<()> {
+    for path in files(database).chain([database.with_extension(&DISABLED[1..])]) {
         let mut attempts = 0;
         loop {
             match fs::remove_file(&path) {

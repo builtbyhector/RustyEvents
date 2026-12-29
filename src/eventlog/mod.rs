@@ -254,6 +254,53 @@ pub fn read_new(
     }
 }
 
+/// Returns the number of records in a channel and its oldest record number.
+pub fn extent(channel: &str) -> Result<(u64, u64), TraceError> {
+    native::extent(channel)
+}
+
+/// Reports whether a file readable by the user's own processes would expose no
+/// more than Windows does, because every interactive user can read the channel.
+pub fn allows_index(channel: &str) -> Result<bool, TraceError> {
+    // Security stays excluded even if a policy has widened its descriptor.
+    if channel.eq_ignore_ascii_case("Security") {
+        return Ok(false);
+    }
+    match native::channel_access(channel) {
+        Ok(sddl) => Ok(grants_interactive_read(&sddl)),
+        Err(error) if error.kind == ErrorKind::AccessDenied => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Accepts only descriptors that are simple enough to be certain about.
+fn grants_interactive_read(sddl: &str) -> bool {
+    const READ: u32 = 1;
+    let Some((_, dacl)) = sddl.split_once("D:") else {
+        return false;
+    };
+    let dacl = dacl.split("S:").next().unwrap_or_default();
+    let mut granted = false;
+    for entry in dacl.split('(').skip(1) {
+        let fields: Vec<_> = entry.trim_end().trim_end_matches(')').split(';').collect();
+        let [kind, flags, rights, _, _, trustee] = fields[..] else {
+            return false;
+        };
+        if kind != "A" {
+            // A denial or a conditional entry could take away the access granted elsewhere.
+            return false;
+        }
+        let rights = match rights.strip_prefix("0x") {
+            Some(digits) => u32::from_str_radix(digits, 16),
+            None => rights.parse(),
+        };
+        granted |= flags.is_empty()
+            && matches!(trustee, "IU" | "AU" | "WD" | "BU")
+            && rights.is_ok_and(|rights| rights & READ != 0);
+    }
+    granted
+}
+
 /// Returns the oldest record that the channel still holds.
 pub fn oldest_record(channel: &str, cancel: &Cancellation) -> Result<Option<u64>, TraceError> {
     let query = native::Query::open(channel, "*", true)?;
@@ -413,6 +460,32 @@ mod tests {
             "*[System[Provider[@Name=\"O'Neil] or *\"] and TimeCreated[@SystemTime>='1601-01-01T00:00:00.0000005Z']]]"
         );
         assert_eq!(xpath("'\"").unwrap_err().kind, ErrorKind::InvalidQuery);
+    }
+
+    #[test]
+    fn only_channels_open_to_interactive_users_can_be_indexed() {
+        for (sddl, expected) in [
+            (
+                "O:BAG:SYD:(A;;0xf0007;;;SY)(A;;0x7;;;BA)(A;;0x1;;;IU)",
+                true,
+            ),
+            ("O:BAG:SYD:(A;;0x7;;;BA)(A;;3;;;AU)S:(ML;;NR;;;ME)", true),
+            // Default descriptor of the Security log.
+            (
+                "O:BAG:SYD:(A;;0xf0005;;;SY)(A;;0x5;;;BA)(A;;0x1;;;S-1-5-32-573)",
+                false,
+            ),
+            // Write access alone, a denial, inheritance only, and unknown shapes.
+            ("D:(A;;0x2;;;IU)", false),
+            ("D:(D;;0x1;;;IU)(A;;0x1;;;IU)", false),
+            ("D:(A;IO;0x1;;;IU)", false),
+            ("D:(A;;GR;;;IU)", false),
+            ("O:BAG:SYS:(ML;;NR;;;IU)", false),
+            ("", false),
+        ] {
+            assert_eq!(grants_interactive_read(sddl), expected, "{sddl}");
+        }
+        assert!(!allows_index("security").unwrap());
     }
 
     #[test]

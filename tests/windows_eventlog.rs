@@ -4,6 +4,7 @@
 
 use std::{
     fs,
+    process::Command,
     sync::mpsc::TryRecvError,
     thread,
     time::{Duration, Instant},
@@ -176,7 +177,7 @@ fn indexes_a_real_channel_searches_it_and_deletes_it() {
             ..Default::default()
         },
     };
-    let service = EventService::new(config, || {}).unwrap();
+    let service = EventService::new(config.clone(), || {}).unwrap();
     assert_eq!(service.index_state("System"), None);
     service.enable_index("System");
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -235,6 +236,36 @@ fn indexes_a_real_channel_searches_it_and_deletes_it() {
             .iter()
             .all(|row| row.event_id == event.event_id && row.provider == event.provider)
     );
+
+    // Only this user, administrators and the system can open the files.
+    let output = Command::new("icacls").arg(&directory).output().unwrap();
+    let permissions = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(permissions.matches("(F)").count(), 3, "{permissions}");
+    assert!(!permissions.contains("(I)"), "{permissions}");
+    let bytes = service.index_statuses()[0].bytes;
+    assert!(bytes > 0);
+
+    // A paused index keeps its data, also for the next session.
+    service.disable_index("System");
+    let marker = directory.join("System.off");
+    wait(&|| marker.exists());
+    let restarted = EventService::new(config, || {}).unwrap();
+    assert_eq!(restarted.index_state("System"), Some(IndexState::Disabled));
+    drop(restarted);
+    assert!(directory.join("System.db").exists());
+    service.enable_index("System");
+    wait(&|| matches!(service.index_state("System"), Some(IndexState::Ready(_))));
+    assert!(!marker.exists());
+
+    // The restricted log is refused, and data from an earlier version is deleted.
+    fs::write(directory.join("Security.db"), b"old").unwrap();
+    service.enable_index("Security");
+    wait(&|| matches!(service.index_state("Security"), Some(IndexState::Failed(_))));
+    let Some(IndexState::Failed(error)) = service.index_state("Security") else {
+        unreachable!();
+    };
+    assert_eq!(error.kind, ErrorKind::IndexForbidden);
+    assert!(!directory.join("Security.db").exists());
 
     service.remove_index("System");
     assert_eq!(service.index_state("System"), None);

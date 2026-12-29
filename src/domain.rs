@@ -184,6 +184,8 @@ pub enum ErrorKind {
     Native,
     /// The search has no words to look for.
     InvalidSearch,
+    /// An index would expose the channel to more readers than Windows does.
+    IndexForbidden,
     /// The local index could not be read or written.
     Storage,
     /// The local index reached its configured size limit.

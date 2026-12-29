@@ -361,6 +361,7 @@ impl WinTrace {
             Some(IndexState::Failed(error)) => {
                 ui.colored_label(ERROR, text::error(error));
             }
+            Some(IndexState::Disabled) => {}
         }
         if ui
             .button(text::REMOVE_INDEX)
